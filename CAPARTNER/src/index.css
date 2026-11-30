@@ -1,6 +1,17 @@
 ﻿@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500&family=Roboto+Mono:wght@400;700&display=swap');
 @import "tailwindcss";
 
+html {
+  overflow-y: scroll;
+  scrollbar-gutter: stable;
+}
+
+@media (min-width: 1024px) {
+  .ui-main {
+    margin-left: 256px;
+  }
+}
+
 :root {
   color-scheme: light;
   --safe-top: env(safe-area-inset-top, 0px);

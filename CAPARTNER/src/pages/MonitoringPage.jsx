@@ -14,9 +14,7 @@ import {
   listSectors,
   listCaps,
 } from '../api';
-import './MonitoringPage.css';
-
-const modalClose = new URL('../assets/monitoring/modal-close.png', import.meta.url).href;
+import { monitoringStyles as s } from './MonitoringPage.style';
 
 const EMPTY_FORM = {
   fullName: '',
@@ -27,8 +25,15 @@ const EMPTY_FORM = {
   capCode: '',
 };
 
+function getInitials(name) {
+  const parts = (name || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'EN';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  if (parts.length >= 3) return `${parts[0][0]}${parts[1][0]}${parts[2][0]}`.toUpperCase();
+  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+}
+
 // TURN ONE ENFORCER FROM THE BACKEND INTO ONE ROW OF THE TABLE.
-// Vitals, battery and GPS show "—" until the cap sends real readings.
 function toRow(enforcer, index) {
   const no = index + 1;
   return {
@@ -44,20 +49,12 @@ function toRow(enforcer, index) {
     hasSetPassword: enforcer.hasSetPassword,
     tempPasswordExpired: enforcer.tempPasswordExpired,
     phoneRegistered: enforcer.phoneRegistered,
-    heartRate: '—',
-    temp: '—',
-    battery: '—',
-    lastSync: '—',
-    connection: 'Offline',
-    coords: '—',
-    alertsCount: 0,
-    mediaCount: 0,
   };
 }
 
 export default function MonitoringPage({ onTabChange, onLogout, onSessionEnded, focusEnforcerId }) {
-  // Always default to 'All' when arriving at or navigating back to Monitoring
   const [activeFilter, setActiveFilter] = useState('All');
+  const [searchQuery, setSearchQuery] = useState('');
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
 
   // REAL ENFORCERS, SECTORS AND CAPS FROM THE BACKEND
@@ -66,7 +63,7 @@ export default function MonitoringPage({ onTabChange, onLogout, onSessionEnded, 
   const [sectors, setSectors] = useState([]);
   const [caps, setCaps] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
-  // notice = message on the page: { type: 'success' | 'error', text }
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [notice, setNotice] = useState(null);
   const [busyAction, setBusyAction] = useState('');
 
@@ -74,10 +71,8 @@ export default function MonitoringPage({ onTabChange, onLogout, onSessionEnded, 
   const [newEnforcer, setNewEnforcer] = useState(EMPTY_FORM);
   const [formError, setFormError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
-  // confirm = the "Are you sure?" pop-up: { kind: 'delete' | 'add' | 'clear', item? }
   const [confirm, setConfirm] = useState(null);
 
-  // A 401 ANSWER MEANS THE ADMIN LOGIN PASS ENDED: GO BACK TO LOGIN
   const handleApiError = (err, showError) => {
     if (err.status === 401 && onSessionEnded) {
       onSessionEnded('Your login ended. Please log in again.');
@@ -86,7 +81,6 @@ export default function MonitoringPage({ onTabChange, onLogout, onSessionEnded, 
     showError(err.message);
   };
 
-  // LOAD (OR RELOAD) EVERYTHING THIS PAGE NEEDS
   const fetchAll = () => Promise.all([listEnforcers(), listSectors(), listCaps()]);
 
   const applyData = ([enforcerData, sectorData, capData]) => {
@@ -99,21 +93,22 @@ export default function MonitoringPage({ onTabChange, onLogout, onSessionEnded, 
   const showLoadError = (err) => handleApiError(err, (text) => setNotice({ type: 'error', text }));
 
   const loadData = async () => {
+    setIsRefreshing(true);
     try {
       applyData(await fetchAll());
     } catch (err) {
       showLoadError(err);
+    } finally {
+      setIsRefreshing(false);
     }
   };
 
-  // FIRST LOAD WHEN THE PAGE OPENS
   useEffect(() => {
     let cancelled = false;
     fetchAll()
       .then((data) => {
         if (cancelled) return;
         applyData(data);
-        // Opened from the Overview or an alert: go straight to that enforcer.
         const index = data[0].enforcers.findIndex((e) => e.id === focusEnforcerId);
         if (index >= 0) setActiveFilter(toRow(data[0].enforcers[index], index).filterTag);
       })
@@ -130,19 +125,24 @@ export default function MonitoringPage({ onTabChange, onLogout, onSessionEnded, 
   }, []);
 
   const filterTabs = ['All', ...enforcers.map((item) => item.filterTag)];
-
-  // If the selected enforcer was deleted, fall back to the table
   const selectedEnforcerData = enforcers.find((item) => item.filterTag === activeFilter);
   const currentFilter = selectedEnforcerData ? activeFilter : 'All';
 
-  const filteredEnforcers =
-    currentFilter === 'All'
-      ? enforcers
-      : enforcers.filter((item) => item.filterTag === currentFilter);
+  const query = searchQuery.trim().toLowerCase();
+  const visibleEnforcers = enforcers.filter((item) => {
+    if (!query) return true;
+    return (
+      item.fullName.toLowerCase().includes(query) ||
+      item.badgeNo.toLowerCase().includes(query) ||
+      item.capId.toLowerCase().includes(query) ||
+      item.location.toLowerCase().includes(query) ||
+      item.email.toLowerCase().includes(query)
+    );
+  });
 
   const isFull = enforcers.length >= maxEnforcers;
 
-  // DELETE HANDLER (HIDES THE ACCOUNT; HISTORY IS KEPT, CAP IS FREED)
+  // DELETE HANDLER
   const handleDelete = (item) => setConfirm({ kind: 'delete', item });
 
   const performDelete = async (item) => {
@@ -159,7 +159,7 @@ export default function MonitoringPage({ onTabChange, onLogout, onSessionEnded, 
     }
   };
 
-  // FORCE LOGOUT / RESEND LOGIN / UNLOCK FOR ONE ENFORCER
+  // FORCE LOGOUT / RESEND LOGIN / UNLOCK
   const runAction = async (item, action) => {
     const actions = {
       forceLogout: {
@@ -186,7 +186,7 @@ export default function MonitoringPage({ onTabChange, onLogout, onSessionEnded, 
     }
   };
 
-  // ASSIGN OR REMOVE THE CAP (THE PHONE SHOWS THE CAP THE ADMIN ASSIGNED)
+  // ASSIGN OR REMOVE CAP
   const handleAssignCap = async (item, capCode) => {
     const sure = window.confirm(
       capCode
@@ -206,7 +206,6 @@ export default function MonitoringPage({ onTabChange, onLogout, onSessionEnded, 
     }
   };
 
-  // CLEAR FORM HANDLER
   const handleClearForm = () => {
     setNewEnforcer(EMPTY_FORM);
     setFormError('');
@@ -217,7 +216,6 @@ export default function MonitoringPage({ onTabChange, onLogout, onSessionEnded, 
     setIsAddModalOpen(true);
   };
 
-  // ADD ENFORCER HANDLER: THE BACKEND MAKES THE ACCOUNT AND EMAILS THE TEMPORARY PASSWORD
   const handleAddSubmit = (e) => {
     e.preventDefault();
     if (!newEnforcer.fullName.trim() || !newEnforcer.email.trim()) {
@@ -255,7 +253,6 @@ export default function MonitoringPage({ onTabChange, onLogout, onSessionEnded, 
     }
   };
 
-  // WORDS FOR THE "ARE YOU SURE?" POP-UPS (delete, add and clear)
   const confirmCopy = {
     delete: {
       title: 'Do you want to DELETE?',
@@ -278,360 +275,546 @@ export default function MonitoringPage({ onTabChange, onLogout, onSessionEnded, 
   };
 
   return (
-    <div className="ui-page mon-page">
-      {/* INJECTED AUTO-HIDING SCROLLBAR & NAVIGATION STABILIZER */}
-      <style>{`
-        /* Fixes page jump/glitch when navigating across different pages */
-        html {
-          scroll-behavior: smooth;
-          overflow-y: scroll;
-          scrollbar-gutter: stable;
-        }
-
-        /* Auto-hiding custom scrollbar */
-        ::-webkit-scrollbar {
-          width: 8px;
-          height: 8px;
-        }
-
-        ::-webkit-scrollbar-track {
-          background: transparent;
-        }
-
-        ::-webkit-scrollbar-thumb {
-          background: rgba(3, 48, 21, 0.25);
-          border-radius: 9999px;
-          transition: background 0.3s ease;
-        }
-
-        ::-webkit-scrollbar-thumb:hover {
-          background: rgba(3, 48, 21, 0.7);
-        }
-
-        /* Firefox support */
-        * {
-          scrollbar-width: thin;
-          scrollbar-color: rgba(3, 48, 21, 0.3) transparent;
-        }
-      `}</style>
-
-      {/* NAVBAR */}
+    <div className={s.page}>
       <Navbar activeTab="Monitoring" onTabChange={onTabChange} onLogout={onLogout} />
 
-      {/* MAIN CONTENT AREA */}
-      <main className="monitoring-main ui-main">
-        {/* PAGE TITLE */}
-        <div className="monitoring-header">
-          <h1 className="monitoring-title">Enforcer Monitoring</h1>
-          <p className="monitoring-subtitle">Vitals, connection and health history</p>
-          <p className="monitoring-summary">
-            <span><b>{enforcers.length}</b> of {maxEnforcers} enforcer accounts</span>
-            <span><b>{enforcers.filter((e) => e.phoneRegistered).length}</b> signed in on a phone</span>
-            {enforcers.some((e) => e.isLocked) && (
-              <span className="is-bad"><b>{enforcers.filter((e) => e.isLocked).length}</b> locked</span>
-            )}
-          </p>
-        </div>
+      <main className={s.main}>
+        <div className={s.container}>
+          {/* PAGE HEADER */}
+          <div className={s.header}>
+            <div>
+              <h1 className={s.title}>Enforcer Monitoring</h1>
+              <p className={s.subtitle}>Search, filter, and review each enforcer record.</p>
+              <div className={s.summaryRow}>
+                <span>
+                  <b className={s.summaryStrong}>{enforcers.length}</b> of {maxEnforcers} enforcer accounts
+                </span>
+                <span>
+                  <b className={s.summaryStrong}>{enforcers.filter((e) => e.phoneRegistered).length}</b> signed in on a phone
+                </span>
+                {enforcers.some((e) => e.isLocked) && (
+                  <span className={s.summaryBad}>
+                    <b>{enforcers.filter((e) => e.isLocked).length}</b> locked
+                  </span>
+                )}
+              </div>
+            </div>
 
-        {/* CONTROLS ROW: FILTER TABS + ADD ENFORCER BUTTON */}
-        <div className="monitoring-controls">
-          <div className="monitoring-filters">
-            {filterTabs.map((tab) => (
-              <button
-                key={tab}
-                type="button"
-                onClick={() => setActiveFilter(tab)}
-                className={`monitoring-filter-btn${currentFilter === tab ? ' is-active' : ''}`}
-              >
-                {tab}
-              </button>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            onClick={openAddModal}
-            disabled={isFull || isLoading}
-            title={isFull ? `Only ${maxEnforcers} enforcer accounts are allowed. Delete one first.` : ''}
-            className="monitoring-add-btn"
-          >
-            + Add Enforcer ({enforcers.length}/{maxEnforcers})
-          </button>
-        </div>
-
-        {/* MESSAGE FROM THE LAST ACTION (SUCCESS OR ERROR) */}
-        {notice && (
-          <div role={notice.type === 'error' ? 'alert' : 'status'} className={`ui-message ui-message-${notice.type === 'error' ? 'error' : 'success'}`}>
-            <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <Icon icon={notice.type === 'error' ? 'mdi:alert-circle' : 'mdi:check-circle'} width="18" height="18" />
-              {notice.text}
-            </span>
-            <button type="button" onClick={() => setNotice(null)} aria-label="Close message" className="mon-close-text">
-              ✕
+            <button
+              type="button"
+              onClick={openAddModal}
+              disabled={isFull}
+              title={isFull ? `Only ${maxEnforcers} enforcer accounts are allowed. Delete one first.` : ''}
+              className={s.addBtn}
+            >
+              <Icon icon="lucide:user-plus" width="17" height="17" />
+              <span>
+                Add Enforcer ({enforcers.length}/{maxEnforcers})
+              </span>
             </button>
           </div>
-        )}
 
-        {/* CONDITION 1: IF 'All' IS SELECTED -> SHOW TABLE */}
-        {currentFilter === 'All' ? (
-          <div className="monitoring-table-wrap">
-            <table className="monitoring-table">
-              <thead>
-                <tr>
-                  <th style={{ width: '56px' }}>No.</th>
-                  <th style={{ width: '180px' }}>Enforcer</th>
-                  <th style={{ width: '110px' }}>CAP ID No.</th>
-                  <th style={{ width: '230px' }}>Email</th>
-                  <th style={{ width: '140px' }}>Badge No.</th>
-                  <th style={{ width: '170px' }}>Location</th>
-                  <th style={{ width: '140px' }}>Status</th>
-                  <th style={{ width: '170px' }}>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredEnforcers.length === 0 ? (
-                  <tr>
-                    <td colSpan={8} className="mon-empty">
-                      {isLoading ? 'Loading enforcers...' : 'No enforcers yet. Click "+ Add Enforcer" to create one.'}
-                    </td>
-                  </tr>
-                ) : (
-                  filteredEnforcers.map((item) => (
-                    <tr key={item.id}>
-                      <td data-label="No." className="mon-strong">{item.no}</td>
-                      <td data-label="Enforcer" className="mon-name">
-<div className="mon-name-inner">
-                        <span className="mon-avatar" aria-hidden="true">
-                          {item.fullName.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('')}
-                        </span>
-                        <span>{item.fullName}</span>
-                        </div>
-                      </td>
-                      <td data-label="CAP ID No." className="mon-strong">{item.capId}</td>
-                      <td data-label="Email" title={item.email} className="mon-email">
-                        {item.email}
-                      </td>
-                      <td data-label="Badge No.">{item.badgeNo}</td>
-                      <td data-label="Location">{item.location}</td>
-                      <td data-label="Status">
+          {/* STATUS / ERROR NOTICE */}
+          {notice && (
+            <div
+              role={notice.type === 'error' ? 'alert' : 'status'}
+              className={`${s.noticeBase} ${notice.type === 'error' ? s.noticeError : s.noticeSuccess}`}
+            >
+              <span className={s.noticeText}>
+                <Icon
+                  icon={notice.type === 'error' ? 'mdi:alert-circle' : 'mdi:check-circle'}
+                  width="18"
+                  height="18"
+                />
+                <span>{notice.text}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setNotice(null)}
+                aria-label="Close message"
+                className={s.noticeClose}
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
+          {/* CONDITION 1: 'All' SELECTED -> CARD SHELL WITH TABS, SEARCH & TABLE */}
+          {currentFilter === 'All' ? (
+            <div className={s.cardShell}>
+              {/* UNDERLINED FILTER TABS */}
+              <div className={s.tabsBar} role="tablist" aria-label="Enforcer Filter Tabs">
+                {filterTabs.map((tab) => {
+                  const isActive = currentFilter === tab;
+                  return (
+                    <button
+                      key={tab}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      onClick={() => setActiveFilter(tab)}
+                      className={`${s.tabBtnBase} ${isActive ? s.tabBtnActive : s.tabBtnInactive}`}
+                    >
+                      <span>{tab === 'All' ? 'All Enforcers' : tab}</span>
+                      {tab === 'All' && (
                         <span
-                          className={`mon-status ${
-                            item.isLocked ? 'is-red' : item.phoneRegistered ? 'is-green' : 'is-grey'
+                          className={`${s.tabCountBase} ${
+                            isActive ? s.tabCountActive : s.tabCountInactive
                           }`}
                         >
-                          {item.isLocked ? 'Locked' : item.phoneRegistered ? 'Signed in' : item.hasSetPassword ? 'Signed out' : 'Invite sent'}
+                          {enforcers.length}
                         </span>
-                      </td>
-                      <td data-label="Action">
-                        <div className="mon-actions">
-                          <button type="button" className="mon-pill mon-pill-solid" onClick={() => setActiveFilter(item.filterTag)}>
-                            View
-                          </button>
-                          <button
-                            type="button"
-                            className="mon-pill mon-pill-outline"
-                            onClick={() => handleDelete(item)}
-                            disabled={busyAction === `delete-${item.id}`}
-                          >
-                            {busyAction === `delete-${item.id}` ? '...' : 'Delete'}
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          /* CONDITION 2: INDIVIDUAL ENFORCER MONITORING DASHBOARD (ENFORCER 01 / 02 / 03) */
-          <div className="mon-detail">
-            {/* VITALS, UNIT STATUS AND LOCATION (REAL READINGS) */}
-            <VitalsPanel key={selectedEnforcerData.id} enforcerId={selectedEnforcerData.id} onSessionEnded={onSessionEnded} onTabChange={onTabChange} />
-
-            {/* CARD: ACCOUNT (ADMIN ACTIONS FOR THIS ENFORCER) */}
-            <div className="mon-card">
-              <h3>Account</h3>
-              <p className="mon-card-sub">
-                {selectedEnforcerData.fullName} · {selectedEnforcerData.email}
-              </p>
-
-              <div className="mon-facts">
-                <div>
-                  <span>First login</span>
-                  <b className={selectedEnforcerData.tempPasswordExpired ? 'mon-bad' : ''}>
-                    {selectedEnforcerData.hasSetPassword
-                      ? 'Done (own password set)'
-                      : selectedEnforcerData.tempPasswordExpired
-                        ? 'Temporary password expired: use Resend login'
-                        : 'Waiting (temporary password sent)'}
-                  </b>
-                </div>
-                <div>
-                  <span>Phone</span>
-                  <b>{selectedEnforcerData.phoneRegistered ? 'Logged in on a registered phone' : 'Not logged in'}</b>
-                </div>
-                <div>
-                  <span>Account</span>
-                  <b className={`mon-tag ${selectedEnforcerData.isLocked ? 'mon-tag-red' : 'mon-tag-green'}`}>
-                    {selectedEnforcerData.isLocked ? 'Locked (3 wrong passwords)' : 'Active'}
-                  </b>
-                </div>
-                <div>
-                  <label htmlFor="assign-cap">Smart Cap</label>
-                  <select
-                    id="assign-cap"
-                    className="mon-select-small"
-                    value={selectedEnforcerData.capId === '—' ? '' : selectedEnforcerData.capId}
-                    disabled={busyAction !== ''}
-                    onChange={(e) => handleAssignCap(selectedEnforcerData, e.target.value)}
-                  >
-                    <option value="">No cap</option>
-                    {caps.map((c) => {
-                      const takenByOther = c.assignedTo && c.capCode !== selectedEnforcerData.capId;
-                      return (
-                        <option key={c.capCode} value={c.capCode} disabled={Boolean(takenByOther)}>
-                          {takenByOther ? `${c.capCode} (${c.assignedTo})` : c.capCode}
-                        </option>
-                      );
-                    })}
-                  </select>
-                </div>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
 
-              <div className="mon-buttons">
-                {[
-                  { action: 'forceLogout', label: 'Force logout', icon: 'lucide:log-out', show: selectedEnforcerData.phoneRegistered },
-                  { action: 'resend', label: 'Resend login', icon: 'lucide:mail', show: true },
-                  { action: 'unlock', label: 'Unlock', icon: 'lucide:unlock', show: selectedEnforcerData.isLocked },
-                ]
-                  .filter((b) => b.show)
-                  .map((b) => (
+              {/* SEARCH BAR + REFRESH DATA BUTTON */}
+              <div className={s.toolbar}>
+                <div className={s.searchWrap}>
+                  <Icon icon="lucide:search" width="16" height="16" className={s.searchIcon} />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search name, badge, CAP ID, or post..."
+                    className={s.searchInput}
+                  />
+                  {searchQuery && (
                     <button
-                      key={b.action}
                       type="button"
-                      className="mon-button"
-                      onClick={() => runAction(selectedEnforcerData, b.action)}
-                      disabled={busyAction !== ''}
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Clear search"
+                      className={s.searchClear}
                     >
-                      <Icon icon={b.icon} width="16" height="16" />
-                      {busyAction === `${b.action}-${selectedEnforcerData.id}` ? 'Please wait...' : b.label}
+                      <Icon icon="lucide:x" width="14" height="14" />
                     </button>
-                  ))}
+                  )}
+                </div>
+
                 <button
                   type="button"
-                  className="mon-button mon-button-danger"
-                  onClick={() => handleDelete(selectedEnforcerData)}
-                  disabled={busyAction !== ''}
+                  onClick={loadData}
+                  disabled={isRefreshing || isLoading}
+                  className={s.refreshBtn}
                 >
-                  <Icon icon="lucide:trash-2" width="16" height="16" />
-                  Delete account
+                  <Icon
+                    icon="lucide:refresh-cw"
+                    width="15"
+                    height="15"
+                    className={isRefreshing ? 'animate-spin' : ''}
+                  />
+                  <span>{isRefreshing ? 'Refreshing...' : 'Refresh data'}</span>
                 </button>
               </div>
-            </div>
 
-            {/* CARD 4: CONNECTION HISTORY */}
-            <div className="mon-card">
-              <h3>Connection history</h3>
-              <p className="mon-card-sub">Internet / LoRa switch events for {selectedEnforcerData.capId}</p>
-              {/* REAL EVENTS COME WITH THE CAP CONNECTION STEP (connection_events TABLE) */}
-              <p className="mon-muted">No connection events yet. They appear here once the cap is paired and starts sending.</p>
+              {/* ENFORCER TABLE */}
+              <div className={s.tableWrap}>
+                <table className={s.table}>
+                  <thead>
+                    <tr className={s.theadRow}>
+                      <th className={s.th}>NAME</th>
+                      <th className={s.th}>BADGE NUMBER</th>
+                      <th className={s.th}>STATUS</th>
+                      <th className={s.th}>ASSIGNED CAP</th>
+                      <th className={s.th}>DEPLOYMENT POST</th>
+                      <th className={s.thRight}>ACTIONS</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleEnforcers.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className={s.emptyCell}>
+                          {isLoading
+                            ? 'Loading enforcers...'
+                            : query
+                            ? `No enforcers match "${searchQuery}".`
+                            : 'No enforcers yet. Click "+ Add Enforcer" to create one.'}
+                        </td>
+                      </tr>
+                    ) : (
+                      visibleEnforcers.map((item) => {
+                        const tone = item.isLocked
+                          ? 'red'
+                          : item.phoneRegistered
+                          ? 'green'
+                          : item.hasSetPassword
+                          ? 'grey'
+                          : 'amber';
+
+                        const statusLabel = item.isLocked
+                          ? 'Locked'
+                          : item.phoneRegistered
+                          ? 'Signed in'
+                          : item.hasSetPassword
+                          ? 'Signed out'
+                          : 'Invite sent';
+
+                        return (
+                          <tr key={item.id} className={s.tr}>
+                            {/* NAME + AVATAR + EMAIL */}
+                            <td className={s.td}>
+                              <div className={s.nameCell}>
+                                <span className={s.avatarTone[tone]} aria-hidden="true">
+                                  {getInitials(item.fullName)}
+                                </span>
+                                <div className="min-w-0">
+                                  <div className={s.enforcerName}>{item.fullName}</div>
+                                  <div className={s.enforcerEmail} title={item.email}>
+                                    {item.email}
+                                  </div>
+                                </div>
+                              </div>
+                            </td>
+
+                            {/* BADGE NUMBER */}
+                            <td className={s.td}>
+                              <span className={s.badgeText}>{item.badgeNo}</span>
+                            </td>
+
+                            {/* STATUS PILL */}
+                            <td className={s.td}>
+                              <span className={`${s.statusPillBase} ${s.statusTone[tone]}`}>
+                                <span className={s.statusDot} />
+                                <span>{statusLabel}</span>
+                              </span>
+                            </td>
+
+                            {/* ASSIGNED CAP */}
+                            <td className={s.td}>
+                              <div className={s.locEyebrow}>SMART CAP</div>
+                              <div className={s.locText}>{item.capId}</div>
+                            </td>
+
+                            {/* DEPLOYMENT POST */}
+                            <td className={s.td}>
+                              <div className={s.postText}>{item.location}</div>
+                              <div className={s.capSubText}>Enforcer #{item.no}</div>
+                            </td>
+
+                            {/* ACTIONS */}
+                            <td className={s.td}>
+                              <div className={s.actionsCell}>
+                                <button
+                                  type="button"
+                                  className={s.viewBtn}
+                                  onClick={() => setActiveFilter(item.filterTag)}
+                                >
+                                  <Icon icon="lucide:eye" width="14" height="14" />
+                                  <span>View</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className={s.deleteBtn}
+                                  onClick={() => handleDelete(item)}
+                                  disabled={busyAction === `delete-${item.id}`}
+                                >
+                                  <Icon icon="lucide:trash-2" width="14" height="14" />
+                                  <span>{busyAction === `delete-${item.id}` ? '...' : 'Delete'}</span>
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
-          </div>
-        )}
+          ) : (
+            /* CONDITION 2: INDIVIDUAL ENFORCER MONITORING DASHBOARD */
+            <div className={s.detailWrap}>
+              {/* BACK TO ALL ENFORCERS BAR */}
+              <div className={s.backBar}>
+                <button
+                  type="button"
+                  onClick={() => setActiveFilter('All')}
+                  className={s.backBtn}
+                >
+                  <Icon icon="lucide:arrow-left" width="15" height="15" />
+                  <span>Back to All Enforcers</span>
+                </button>
+
+                <div className="flex items-center gap-2 overflow-x-auto">
+                  {enforcers.map((tabItem) => (
+                    <button
+                      key={tabItem.id}
+                      type="button"
+                      onClick={() => setActiveFilter(tabItem.filterTag)}
+                      className={`rounded-lg px-3 py-1.5 text-xs font-bold transition cursor-pointer border ${
+                        currentFilter === tabItem.filterTag
+                          ? 'border-[#053319] bg-[#053319] text-white'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {tabItem.filterTag}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* VITALS, UNIT STATUS AND LOCATION */}
+              <VitalsPanel
+                key={selectedEnforcerData.id}
+                enforcerId={selectedEnforcerData.id}
+                onSessionEnded={onSessionEnded}
+                onTabChange={onTabChange}
+              />
+
+              {/* ACCOUNT & ADMIN ACTIONS CARD */}
+              <div className={s.detailCard}>
+                <h3 className={s.detailCardTitle}>Account</h3>
+                <p className={s.detailCardSub}>
+                  {selectedEnforcerData.fullName} · {selectedEnforcerData.email}
+                </p>
+
+                <div className={s.factsGrid}>
+                  <div className={s.factItem}>
+                    <span className={s.factLabel}>First login</span>
+                    <b className={selectedEnforcerData.tempPasswordExpired ? s.factBad : s.factValue}>
+                      {selectedEnforcerData.hasSetPassword
+                        ? 'Done (own password set)'
+                        : selectedEnforcerData.tempPasswordExpired
+                        ? 'Temporary password expired: use Resend login'
+                        : 'Waiting (temporary password sent)'}
+                    </b>
+                  </div>
+
+                  <div className={s.factItem}>
+                    <span className={s.factLabel}>Phone</span>
+                    <b className={s.factValue}>
+                      {selectedEnforcerData.phoneRegistered
+                        ? 'Logged in on a registered phone'
+                        : 'Not logged in'}
+                    </b>
+                  </div>
+
+                  <div className={s.factItem}>
+                    <span className={s.factLabel}>Account</span>
+                    <span
+                      className={`${s.statusPillBase} ${
+                        selectedEnforcerData.isLocked ? s.statusTone.red : s.statusTone.green
+                      }`}
+                    >
+                      <span className={s.statusDot} />
+                      <span>
+                        {selectedEnforcerData.isLocked ? 'Locked (3 wrong passwords)' : 'Active'}
+                      </span>
+                    </span>
+                  </div>
+
+                  <div className={s.factItem}>
+                    <label htmlFor="assign-cap" className={s.factLabel}>
+                      Smart Cap
+                    </label>
+                    <select
+                      id="assign-cap"
+                      className={s.selectSmall}
+                      value={selectedEnforcerData.capId === '—' ? '' : selectedEnforcerData.capId}
+                      disabled={busyAction !== ''}
+                      onChange={(e) => handleAssignCap(selectedEnforcerData, e.target.value)}
+                    >
+                      <option value="">No cap</option>
+                      {caps.map((c) => {
+                        const takenByOther = c.assignedTo && c.capCode !== selectedEnforcerData.capId;
+                        return (
+                          <option key={c.capCode} value={c.capCode} disabled={Boolean(takenByOther)}>
+                            {takenByOther ? `${c.capCode} (${c.assignedTo})` : c.capCode}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                </div>
+
+                <div className={s.actionBtnsRow}>
+                  {[
+                    {
+                      action: 'forceLogout',
+                      label: 'Force logout',
+                      icon: 'lucide:log-out',
+                      show: selectedEnforcerData.phoneRegistered,
+                    },
+                    { action: 'resend', label: 'Resend login', icon: 'lucide:mail', show: true },
+                    {
+                      action: 'unlock',
+                      label: 'Unlock',
+                      icon: 'lucide:unlock',
+                      show: selectedEnforcerData.isLocked,
+                    },
+                  ]
+                    .filter((b) => b.show)
+                    .map((b) => (
+                      <button
+                        key={b.action}
+                        type="button"
+                        className={s.actionBtn}
+                        onClick={() => runAction(selectedEnforcerData, b.action)}
+                        disabled={busyAction !== ''}
+                      >
+                        <Icon icon={b.icon} width="15" height="15" />
+                        <span>
+                          {busyAction === `${b.action}-${selectedEnforcerData.id}`
+                            ? 'Please wait...'
+                            : b.label}
+                        </span>
+                      </button>
+                    ))}
+
+                  <button
+                    type="button"
+                    className={s.actionBtnDanger}
+                    onClick={() => handleDelete(selectedEnforcerData)}
+                    disabled={busyAction !== ''}
+                  >
+                    <Icon icon="lucide:trash-2" width="15" height="15" />
+                    <span>Delete account</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* CONNECTION HISTORY CARD */}
+              <div className={s.detailCard}>
+                <h3 className={s.detailCardTitle}>Connection history</h3>
+                <p className={s.detailCardSub}>
+                  Internet / LoRa switch events for {selectedEnforcerData.capId}
+                </p>
+                <p className={s.mutedText}>
+                  No connection events yet. They appear here once the cap is paired and starts sending.
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
       </main>
 
-
-      {/* ADD NEW ENFORCER MODAL FORM */}
+      {/* ADD NEW ENFORCER MODAL */}
       {isAddModalOpen && (
-        <div className="mon-backdrop" onClick={() => setIsAddModalOpen(false)}>
-          <div className="mon-modal" role="dialog" aria-labelledby="add-enforcer-title" onClick={(e) => e.stopPropagation()}>
-            <div className="mon-modal-head">
-              <button type="button" className="mon-modal-close" onClick={() => setIsAddModalOpen(false)} aria-label="Close">
-                <img src={modalClose} alt="" />
+        <div className={s.backdrop} onClick={() => setIsAddModalOpen(false)}>
+          <div
+            className={s.modal}
+            role="dialog"
+            aria-labelledby="add-enforcer-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className={s.modalHead}>
+              <button
+                type="button"
+                className={s.modalCloseBtn}
+                onClick={() => setIsAddModalOpen(false)}
+                aria-label="Close"
+              >
+                <Icon icon="lucide:x" width="18" height="18" />
               </button>
-              <h2 id="add-enforcer-title">Add New Enforcer</h2>
-              <p>Enter the enforcer's information and assign a Smart Cap.</p>
+              <h2 id="add-enforcer-title" className={s.modalTitle}>
+                Add New Enforcer
+              </h2>
+              <p className={s.modalSub}>
+                Enter the enforcer's information and assign a Smart Cap.
+              </p>
             </div>
 
-            <form onSubmit={handleAddSubmit} noValidate className="mon-form">
-              <h3>Personal Information</h3>
+            <form onSubmit={handleAddSubmit} noValidate className={s.form}>
+              <h3 className={s.formSectionTitle}>Personal Information</h3>
 
-              {/* ERROR FROM THE BACKEND (EXAMPLE: EMAIL ALREADY USED, MAX 3 REACHED) */}
               {formError && (
-                <div role="alert" className="mon-form-error">
-                  <Icon icon="mdi:alert-circle" width="16" height="16" />
-                  {formError}
+                <div role="alert" className={s.formError}>
+                  <Icon icon="mdi:alert-circle" width="16" height="16" className="shrink-0" />
+                  <span>{formError}</span>
                 </div>
               )}
 
               <div>
-                <label htmlFor="enf-name">Full Name</label>
+                <label htmlFor="enf-name" className={s.label}>
+                  Full Name
+                </label>
                 <input
                   id="enf-name"
                   type="text"
-                  placeholder="Enter your Last Name, First Name and Middle Initial"
+                  placeholder="Enter Last Name, First Name and Middle Initial"
                   value={newEnforcer.fullName}
                   onChange={(e) => setNewEnforcer({ ...newEnforcer, fullName: e.target.value })}
+                  className={s.input}
                   required
                 />
               </div>
 
               <div>
-                <label htmlFor="enf-email">Email Address</label>
+                <label htmlFor="enf-email" className={s.label}>
+                  Email Address
+                </label>
                 <input
                   id="enf-email"
                   type="email"
-                  placeholder="Enter your email address"
+                  placeholder="Enter email address"
                   value={newEnforcer.email}
                   onChange={(e) => setNewEnforcer({ ...newEnforcer, email: e.target.value })}
+                  className={s.input}
                   required
                 />
               </div>
 
-              <div>
-                <label htmlFor="enf-badge">Badge Number</label>
-                <input
-                  id="enf-badge"
-                  type="text"
-                  placeholder="Enter your badge number"
-                  value={newEnforcer.badgeNo}
-                  onChange={(e) => setNewEnforcer({ ...newEnforcer, badgeNo: e.target.value })}
-                />
-              </div>
-
-              <div>
-                <label htmlFor="enf-contact">Contact Number (Optional)</label>
-                <input
-                  id="enf-contact"
-                  type="tel"
-                  placeholder="Enter your mobile number"
-                  value={newEnforcer.contactNo}
-                  onChange={(e) => setNewEnforcer({ ...newEnforcer, contactNo: e.target.value })}
-                />
-              </div>
-
-              <div className="mon-form-pair">
+              <div className={s.formPair}>
                 <div>
-                  <label htmlFor="enf-sector">Assigned Sector</label>
+                  <label htmlFor="enf-badge" className={s.label}>
+                    Badge Number
+                  </label>
+                  <input
+                    id="enf-badge"
+                    type="text"
+                    placeholder="e.g. ENF-2401"
+                    value={newEnforcer.badgeNo}
+                    onChange={(e) => setNewEnforcer({ ...newEnforcer, badgeNo: e.target.value })}
+                    className={s.input}
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="enf-contact" className={s.label}>
+                    Contact Number (Optional)
+                  </label>
+                  <input
+                    id="enf-contact"
+                    type="tel"
+                    placeholder="Enter mobile number"
+                    value={newEnforcer.contactNo}
+                    onChange={(e) => setNewEnforcer({ ...newEnforcer, contactNo: e.target.value })}
+                    className={s.input}
+                  />
+                </div>
+              </div>
+
+              <div className={s.formPair}>
+                <div>
+                  <label htmlFor="enf-sector" className={s.label}>
+                    Assigned Sector
+                  </label>
                   <select
                     id="enf-sector"
                     value={newEnforcer.sectorId}
                     onChange={(e) => setNewEnforcer({ ...newEnforcer, sectorId: e.target.value })}
+                    className={s.select}
                   >
-                    <option value="">Select sector ↓</option>
-                    {sectors.map((s) => (
-                      <option key={s.id} value={s.id}>{s.name}</option>
+                    <option value="">Select sector</option>
+                    {sectors.map((sec) => (
+                      <option key={sec.id} value={sec.id}>
+                        {sec.name}
+                      </option>
                     ))}
                   </select>
                 </div>
 
                 <div>
-                  <label htmlFor="enf-cap">Smart Cap</label>
+                  <label htmlFor="enf-cap" className={s.label}>
+                    Smart Cap
+                  </label>
                   <select
                     id="enf-cap"
                     value={newEnforcer.capCode}
                     onChange={(e) => setNewEnforcer({ ...newEnforcer, capCode: e.target.value })}
+                    className={s.select}
                   >
                     <option value="">No cap yet</option>
                     {caps.map((c) => (
@@ -643,22 +826,24 @@ export default function MonitoringPage({ onTabChange, onLogout, onSessionEnded, 
                 </div>
               </div>
 
-              <div className="mon-form-buttons">
-                <button type="submit" className="mon-pill-large mon-pill-solid" disabled={isSaving}>
-                  {isSaving ? 'ADDING...' : 'ADD'}
+              <div className={s.formButtons}>
+                <button
+                  type="button"
+                  className={s.clearBtn}
+                  onClick={() => setConfirm({ kind: 'clear' })}
+                >
+                  Clear
                 </button>
-                <button type="button" className="mon-pill-large mon-pill-outline" onClick={() => setConfirm({ kind: 'clear' })}>
-                  CLEAR
+                <button type="submit" className={s.submitBtn} disabled={isSaving}>
+                  {isSaving ? 'Adding...' : 'Add Enforcer'}
                 </button>
               </div>
             </form>
-
-            <div className="mon-modal-foot" />
           </div>
         </div>
       )}
 
-      {/* "ARE YOU SURE?" POP-UP */}
+      {/* CONFIRMATION DIALOG */}
       {confirm && (
         <ConfirmDialog
           title={confirmCopy[confirm.kind].title}
