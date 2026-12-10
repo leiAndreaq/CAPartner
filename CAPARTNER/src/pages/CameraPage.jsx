@@ -31,7 +31,7 @@ function formatDuration(seconds) {
   return `${Math.floor(seconds / 60)}:${String(Math.round(seconds % 60)).padStart(2, '0')}`;
 }
 
-// CAMERA PAGE: video clips recorded on the enforcers' phones. Live streaming is not part of the system.
+// CAMERA PAGE: live views of the enforcers' phone cameras, and the video clips recorded on them.
 export default function CameraPage({ onTabChange, onLogout, onSessionEnded }) {
   const [clips, setClips] = useState([]);
   const [enforcerNames, setEnforcerNames] = useState([]);

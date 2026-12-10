@@ -13,6 +13,12 @@ process.on('uncaughtException', (err) => {
 const app = express();
 app.disable('x-powered-by');
 
+// Behind the HTTPS server of a deployment (see docs/deployment.md) every request comes from that
+// server. TRUST_PROXY=loopback makes the limits below count each visitor's own address instead.
+// Leave it empty when phones and browsers reach this backend directly.
+const proxy = process.env.TRUST_PROXY;
+if (proxy) app.set('trust proxy', /^\d+$/.test(proxy) ? Number(proxy) : proxy);
+
 // Simple safety headers on every answer.
 app.use((req, res, next) => {
   res.set('X-Content-Type-Options', 'nosniff');
@@ -85,6 +91,8 @@ app.use((err, req, res, next) => {
   res.status(500).json({ error: 'Something went wrong.' });
 });
 
-app.listen(process.env.PORT, () => {
+// HOST=127.0.0.1 keeps the backend reachable only from this computer, for use behind an HTTPS server.
+// Empty means every network, as phones on the same Wi-Fi need during development.
+app.listen(process.env.PORT, process.env.HOST || undefined, () => {
   console.log('Backend running on port ' + process.env.PORT);
 });

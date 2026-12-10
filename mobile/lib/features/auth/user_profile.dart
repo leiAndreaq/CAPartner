@@ -14,4 +14,12 @@ class UserProfile {
   /// Code of the Smart Cap the admin assigned to this account, e.g.
   /// "CAP-001"; empty when none is assigned yet. Only this cap can be paired.
   final String assignedCap;
+
+  /// Whether [capName] is the assigned cap. "CAP-001", "CAP 001" and
+  /// "cap001" are the same cap.
+  bool isAssigned(String capName) =>
+      assignedCap.isNotEmpty && _capKey(capName) == _capKey(assignedCap);
+
+  static String _capKey(String name) =>
+      name.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
 }

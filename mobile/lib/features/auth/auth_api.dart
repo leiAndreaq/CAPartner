@@ -45,6 +45,19 @@ class Session {
   final String fullName;
 }
 
+/// The account behind the login kept by "Remember me", so the app can open
+/// with it while the server is out of reach.
+class SavedLogin {
+  const SavedLogin({required this.profile, this.expiresAt});
+
+  final UserProfile profile;
+
+  /// When the login ends by itself; null when that is not known.
+  final DateTime? expiresAt;
+
+  bool get expired => expiresAt?.isBefore(DateTime.now()) ?? false;
+}
+
 /// What the server asks for after a step of logging in.
 sealed class LoginStep {
   const LoginStep();
@@ -73,9 +86,45 @@ class MustChangePassword extends LoginStep {
   final String setupToken;
 }
 
+/// A message passing between this phone and the admin's browser to set up a
+/// live view: an "answer" or an "ice" candidate.
+class LiveSignal {
+  const LiveSignal({
+    required this.type,
+    required this.data,
+    required this.sessionId,
+  });
+
+  final String type;
+  final Map<String, dynamic> data;
+
+  /// The live view it belongs to.
+  final int sessionId;
+}
+
+/// The server's answer to asking about the live view.
+class LivePoll {
+  const LivePoll({
+    required this.command,
+    required this.sessionId,
+    this.iceServers = const [],
+    this.messages = const [],
+  });
+
+  /// "start", "stop", or null for nothing to change.
+  final String? command;
+
+  /// Goes up each time the admin asks for a live view.
+  final int sessionId;
+
+  /// The WebRTC servers that help the two sides reach each other.
+  final List<Map<String, dynamic>> iceServers;
+  final List<LiveSignal> messages;
+}
+
 /// The enforcer side of the CAPartner backend: login (`routes/enforcerAuth.js`
-/// on the web app's main branch), profile (`enforcerAccount.js`), and the
-/// cap's data (`enforcerData.js`).
+/// on the web app's main branch), profile (`enforcerAccount.js`), the cap's
+/// data (`enforcerData.js`) and the live view (`live.js`).
 ///
 /// The server address comes from `--dart-define=API_URL=...`. The default,
 /// localhost, reaches the backend on the PC from a phone plugged in over USB
@@ -98,11 +147,15 @@ class AuthApi {
   /// Sending the code email can take the server several seconds.
   static const Duration _timeout = Duration(seconds: 20);
 
+  /// Asked every second or two, so a slow answer is soon given up on.
+  static const Duration _liveTimeout = Duration(seconds: 10);
+
   /// A minute of video can take a while on mobile data.
   static const Duration _uploadTimeout = Duration(minutes: 5);
 
   static const String _deviceKeyName = 'device_key';
   static const String _tokenName = 'session_token';
+  static const String _accountName = 'session_account';
 
   static const String _unreachable =
       "Can't reach the server. Check your connection and try again.";
@@ -127,10 +180,45 @@ class AuthApi {
   /// The login token kept by "Remember me", if any.
   Future<String?> savedToken() => _storage.read(key: _tokenName);
 
-  Future<void> saveToken(String token) =>
-      _storage.write(key: _tokenName, value: token);
+  /// Keeps [token] and the account behind it for the next launch.
+  Future<void> saveLogin(String token, SavedLogin login) async {
+    await _storage.write(key: _tokenName, value: token);
+    await _storage.write(
+      key: _accountName,
+      value: jsonEncode({
+        'email': login.profile.email,
+        'fullName': login.profile.name,
+        'contactNo': login.profile.contactNumber,
+        'capCode': login.profile.assignedCap,
+        'expiresAt': login.expiresAt?.toIso8601String(),
+      }),
+    );
+  }
 
-  Future<void> forgetToken() => _storage.delete(key: _tokenName);
+  /// The account kept with [savedToken], if any.
+  Future<SavedLogin?> savedLogin() async {
+    final stored = await _storage.read(key: _accountName);
+    if (stored == null) return null;
+    try {
+      final json = jsonDecode(stored) as Map<String, dynamic>;
+      return SavedLogin(
+        profile: UserProfile(
+          email: json['email'] as String,
+          name: json['fullName'] as String,
+          contactNumber: json['contactNo'] as String,
+          assignedCap: json['capCode'] as String,
+        ),
+        expiresAt: DateTime.tryParse('${json['expiresAt']}'),
+      );
+    } on Object {
+      return null; // Unreadable: as if nothing was kept.
+    }
+  }
+
+  Future<void> forgetLogin() async {
+    await _storage.delete(key: _tokenName);
+    await _storage.delete(key: _accountName);
+  }
 
   /// Step 1: email and password. A known phone is logged in at once; a new
   /// one gets a code by email.
@@ -199,10 +287,12 @@ class AuthApi {
     return _session(body);
   }
 
-  /// The logged-in enforcer's details.
-  Future<UserProfile> me(String token) async {
+  /// The logged-in enforcer's details. [timeout] shortens the wait when there
+  /// is something to fall back on.
+  Future<UserProfile> me(String token, {Duration timeout = _timeout}) async {
     final body = await _send(
       _client.get(_uri('/enforcer/me'), headers: _headers(token)),
+      timeout: timeout,
     );
     return UserProfile(
       email: body['email'] as String,
@@ -327,6 +417,48 @@ class AuthApi {
       _client.send(request).then(http.Response.fromStream),
       timeout: _uploadTimeout,
     );
+  }
+
+  /// Asks whether the admin wants to watch live, and collects their messages.
+  /// Asking also shows the admin that this phone is online.
+  Future<LivePoll> pollLive(String token) async {
+    final body = await _send(
+      _client.get(_uri('/enforcer/live/poll'), headers: _headers(token)),
+      timeout: _liveTimeout,
+    );
+    return LivePoll(
+      command: body['command'] as String?,
+      sessionId: (body['sessionId'] as num).toInt(),
+      iceServers: [
+        for (final server in body['iceServers'] as List? ?? const [])
+          server as Map<String, dynamic>,
+      ],
+      messages: [
+        for (final message in body['messages'] as List? ?? const [])
+          LiveSignal(
+            type: message['type'] as String,
+            data: message['data'] as Map<String, dynamic>,
+            sessionId: (message['sessionId'] as num).toInt(),
+          ),
+      ],
+    );
+  }
+
+  /// Passes an "offer" or "ice" candidate on to the admin's browser.
+  Future<void> sendLiveSignal(
+    String token,
+    String type,
+    Map<String, Object?> data,
+  ) async {
+    await _post('/enforcer/live/signal', {
+      'type': type,
+      'data': data,
+    }, token: token);
+  }
+
+  /// Tells the server the live view is on ("live") or over ("stopped").
+  Future<void> sendLiveStatus(String token, String state) async {
+    await _post('/enforcer/live/status', {'state': state}, token: token);
   }
 
   /// Ends the login; the next one on this phone needs a code again.

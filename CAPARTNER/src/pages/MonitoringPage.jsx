@@ -529,14 +529,6 @@ export default function MonitoringPage({ onTabChange, onLogout, onSessionEnded, 
                 </button>
               </div>
             </div>
-
-            {/* CARD 4: CONNECTION HISTORY */}
-            <div className="mon-card">
-              <h3>Connection history</h3>
-              <p className="mon-card-sub">Internet / LoRa switch events for {selectedEnforcerData.capId}</p>
-              {/* REAL EVENTS COME WITH THE CAP CONNECTION STEP (connection_events TABLE) */}
-              <p className="mon-muted">No connection events yet. They appear here once the cap is paired and starts sending.</p>
-            </div>
           </div>
         )}
       </main>

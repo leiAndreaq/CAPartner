@@ -16,6 +16,11 @@ abstract class CapRadio {
   /// [CapRadioException] when the first connection fails.
   Future<void> connect(PairingDevice device);
 
+  /// Gets [device], a cap paired before, back in place of any other: returns
+  /// at once and keeps trying until it is connected, then reconnects whenever
+  /// the link drops. Does nothing when [device] is already the one wanted.
+  void keepConnected(PairingDevice device);
+
   /// Lets go of the connected cap, as on logout.
   Future<void> disconnect();
 

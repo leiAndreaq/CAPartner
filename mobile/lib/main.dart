@@ -13,7 +13,12 @@ import 'package:capartner/features/auth/login_otp_screen.dart';
 import 'package:capartner/features/auth/login_screen.dart';
 import 'package:capartner/features/auth/otp_screen.dart';
 import 'package:capartner/features/auth/password_screen.dart';
+import 'package:capartner/features/auth/user_profile.dart';
 import 'package:capartner/features/home/home_screen.dart';
+import 'package:capartner/features/live/live_banner.dart';
+import 'package:capartner/features/live/live_camera.dart';
+import 'package:capartner/features/live/live_view.dart';
+import 'package:capartner/features/live/webrtc_camera.dart';
 import 'package:capartner/features/map/live_location.dart';
 import 'package:capartner/features/pairing/ble_cap_radio.dart';
 import 'package:capartner/features/pairing/cap_radio.dart';
@@ -35,10 +40,14 @@ class CAPartnerApp extends StatefulWidget {
     this.clipsDirectory,
     this.followLocation = true,
     CapRadio? capRadio,
+    this.liveCamera = const WebRtcCamera(),
   }) : api = api ?? AuthApi(),
        capRadio = capRadio ?? BleCapRadio();
 
   final AuthApi api;
+
+  /// The camera shown to the admin during a live view.
+  final LiveCamera liveCamera;
 
   /// The Bluetooth link to the Smart Cap.
   final CapRadio capRadio;
@@ -59,6 +68,8 @@ class CAPartnerApp extends StatefulWidget {
 
 class _CAPartnerAppState extends State<CAPartnerApp> {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  final GlobalKey<ScaffoldMessengerState> _messengerKey =
+      GlobalKey<ScaffoldMessengerState>();
   final AccountStore _accounts = AccountStore();
 
   AuthApi get _api => widget.api;
@@ -66,6 +77,14 @@ class _CAPartnerAppState extends State<CAPartnerApp> {
 
   /// Login token of the signed-in enforcer.
   String? _token;
+
+  /// Whether the login is kept for the next launch, and when it ends.
+  bool _remember = false;
+  DateTime? _expiresAt;
+
+  /// How long the splash screen waits for the server before going on with the
+  /// account saved on the phone.
+  static const Duration _launchWait = Duration(seconds: 8);
 
   /// The signed-in enforcer's readings, alerts and clips.
   CapData? _capData;
@@ -80,10 +99,20 @@ class _CAPartnerAppState extends State<CAPartnerApp> {
 
   StreamSubscription<String>? _packets;
 
+  /// The admin's live view, for the login now open.
+  final ValueNotifier<LiveView?> _live = ValueNotifier(null);
+
+  late final AppLifecycleListener _lifecycle;
+
   @override
   void initState() {
     super.initState();
     _packets = widget.capRadio.packets.listen(_receivePacket);
+    // The camera may only be used while the app is on the screen.
+    _lifecycle = AppLifecycleListener(
+      onPause: () => _live.value?.pause(),
+      onResume: () => _live.value?.resume(),
+    );
   }
 
   /// Hands a packet from the connected cap to the logged-in enforcer's data.
@@ -118,19 +147,40 @@ class _CAPartnerAppState extends State<CAPartnerApp> {
     }
   }
 
-  /// Picks up a login kept by "Remember me", or else asks for one.
+  /// Picks up a login kept by "Remember me", or else asks for one. When the
+  /// server cannot be reached, the kept login opens the app with the account
+  /// saved on the phone, so the cap and SOS work without signal.
   Future<void> _continueFromSplash() async {
     if (_leftSplash) return;
     _leftSplash = true;
     final token = await _api.savedToken();
     if (token != null) {
+      final saved = await _api.savedLogin();
       try {
-        await _startSession(token, remember: true);
+        final profile = saved == null
+            ? await _api.me(token)
+            : await _api.me(token, timeout: _launchWait);
+        await _openSession(
+          token,
+          profile,
+          remember: true,
+          expiresAt: saved?.expiresAt,
+        );
         return;
       } on ApiException catch (e) {
-        // Expired or ended by the admin: log in again. Kept when the server
-        // is just out of reach, for the next launch.
-        if (e.reachedServer) await _api.forgetToken();
+        if (e.statusCode == 401) {
+          // Expired or ended by the admin: log in again.
+          await _api.forgetLogin();
+        } else if (saved != null && !saved.expired) {
+          await _openSession(
+            token,
+            saved.profile,
+            remember: true,
+            expiresAt: saved.expiresAt,
+            fromPhone: true,
+          );
+          return;
+        }
       }
     }
     _showLogin();
@@ -158,7 +208,7 @@ class _CAPartnerAppState extends State<CAPartnerApp> {
                         resetToken,
                         password,
                       );
-                      await _startSession(session.token, remember: false);
+                      await _startSession(session, remember: false);
                     }),
                   ),
                 );
@@ -182,14 +232,19 @@ class _CAPartnerAppState extends State<CAPartnerApp> {
   /// Opens the tabs for the account under [email], which must have a cap.
   Future<void> _showHome(String email) async {
     final capData = _capData!;
+    // Read now: the server can take the cap away while the clips load.
+    final cap = _accounts.pairedCap(email)!;
     final clips = await capData.clips();
     final location = widget.followLocation ? LiveLocation() : null;
     _replaceAll(
       HomeScreen(
-        capName: _accounts.pairedCap(email)!,
+        capName: cap.name,
         profile: _accounts.profile(email),
         vitals: capData.vitals,
         alerts: capData.alerts,
+        loginEnded: capData.loginEnded,
+        onLogIn: _showLogin,
+        live: _live.value,
         liveLocation: location,
         onSosSent: () => capData.sendSos(
           holdSeconds: SosScreen.holdDuration.inSeconds,
@@ -202,7 +257,9 @@ class _CAPartnerAppState extends State<CAPartnerApp> {
           final saved = _accounts.profile(email);
           if (profile.name != saved.name ||
               profile.contactNumber != saved.contactNumber) {
-            _accounts.saveProfile(await _api.updateProfile(token, profile));
+            final updated = await _api.updateProfile(token, profile);
+            _accounts.saveProfile(updated);
+            await _keepLogin(token, updated);
           }
           if (passwordChange != null) {
             await _changePassword(token, email, passwordChange);
@@ -265,9 +322,15 @@ class _CAPartnerAppState extends State<CAPartnerApp> {
         attemptedCap: attemptedCap,
         assignedCap: _accounts.profile(email).assignedCap,
       ),
-      onDone: (capName) {
-        _accounts.pairCap(email, capName);
-        _showHome(email);
+      onDone: (cap) async {
+        // The assigned cap can change while this screen is open.
+        if (!_accounts.profile(email).isAssigned(cap.name)) {
+          unawaited(widget.capRadio.disconnect());
+          _replaceAll(_buildPairing(email));
+          return;
+        }
+        await _accounts.pairCap(email, cap);
+        await _showHome(email);
       },
     );
   }
@@ -289,27 +352,136 @@ class _CAPartnerAppState extends State<CAPartnerApp> {
     );
   }
 
-  /// Loads the enforcer behind [token] from the server and lets them in.
-  /// With [remember], the token is kept so the next launch skips the login.
-  Future<void> _startSession(String token, {required bool remember}) async {
-    final profile = await _api.me(token);
+  /// Loads the enforcer behind a just-made login from the server and lets them
+  /// in. With [remember], the login is kept so the next launch skips it.
+  Future<void> _startSession(Session session, {required bool remember}) async {
+    await _openSession(
+      session.token,
+      await _api.me(session.token),
+      remember: remember,
+      expiresAt: session.expiresAt,
+    );
+  }
+
+  /// Lets the enforcer in as [profile] with the login [token], and gets their
+  /// paired cap back. [fromPhone] says [profile] is the copy saved on the
+  /// phone, to be replaced by the server's once it is in reach.
+  Future<void> _openSession(
+    String token,
+    UserProfile profile, {
+    required bool remember,
+    DateTime? expiresAt,
+    bool fromPhone = false,
+  }) async {
     _token = token;
+    _remember = remember;
+    _expiresAt = expiresAt;
     if (remember) {
-      await _api.saveToken(token);
+      await _keepLogin(token, profile);
     } else {
-      await _api.forgetToken();
+      await _api.forgetLogin();
     }
-    _accounts.signIn(profile);
+    await _accounts.signIn(profile);
+    final database = await _database();
     _capData?.stop();
-    final capData = _capData = CapData(
-      database: await _database(),
+    late final CapData capData;
+    capData = _capData = CapData(
+      database: database,
       api: _api,
       owner: profile.email,
       token: token,
       clipsDirectory: widget.clipsDirectory,
+      onLoginEnded: () => _askToLogInAgain(capData),
+      onProfile: fromPhone
+          ? (fresh) => _useServerProfile(capData, fresh)
+          : null,
     );
+    final cap = _accounts.pairedCap(profile.email);
+    if (cap == null) {
+      unawaited(widget.capRadio.disconnect());
+    } else {
+      widget.capRadio.keepConnected(cap);
+    }
+    unawaited(_live.value?.stop());
+    final live = LiveView(
+      api: _api,
+      token: token,
+      camera: widget.liveCamera,
+      saveClip: capData.saveClip,
+      onError: capData.checkLogin,
+      recordingsDirectory: widget.clipsDirectory,
+    );
+    live.status.addListener(
+      () => capData.holdClips = live.status.value != LiveStatus.off,
+    );
+    _live.value = live;
     await capData.start();
+    live.start();
     _enterApp(profile.email);
+  }
+
+  /// Saves the login for the next launch, when "Remember me" asked for that.
+  Future<void> _keepLogin(String token, UserProfile profile) async {
+    if (!_remember) return;
+    await _api.saveLogin(
+      token,
+      SavedLogin(profile: profile, expiresAt: _expiresAt),
+    );
+  }
+
+  /// Takes the server's [profile] in place of the saved copy the app opened
+  /// with. A cap the admin has since taken away is let go.
+  Future<void> _useServerProfile(CapData capData, UserProfile profile) async {
+    if (!identical(capData, _capData)) return;
+    final before = _accounts.pairedCap(profile.email);
+    await _accounts.signIn(profile);
+    // Logged out meanwhile: nothing of this login is to be saved again.
+    if (!identical(capData, _capData)) return;
+    await _keepLogin(_token!, profile);
+    if (before != null && _accounts.pairedCap(profile.email) == null) {
+      await widget.capRadio.disconnect();
+      _messengerKey.currentState?.showSnackBar(
+        SnackBar(
+          duration: const Duration(seconds: 10),
+          content: Text(
+            '${before.name} is no longer assigned to you, so it was '
+            'disconnected. Pair your cap from Account.',
+          ),
+        ),
+      );
+    }
+  }
+
+  /// Tells the user the server has ended the login. The cap's data keeps being
+  /// stored, whether they log in again now or later.
+  Future<void> _askToLogInAgain(CapData capData) async {
+    if (!identical(capData, _capData)) return;
+    unawaited(_live.value?.stop());
+    await _api.forgetLogin();
+    final context = _navigator.overlay?.context;
+    if (context == null || !context.mounted) return;
+    final logIn = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        title: const Text('Your login has ended'),
+        content: const Text(
+          'SOS alerts and readings are saved on this phone but are not being '
+          'sent. Log in again to send them.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Not now'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Log in'),
+          ),
+        ],
+      ),
+    );
+    if (logIn == true && identical(capData, _capData)) _showLogin();
   }
 
   Future<String?> _logIn(String email, String password, bool rememberMe) {
@@ -317,7 +489,7 @@ class _CAPartnerAppState extends State<CAPartnerApp> {
       final step = await _api.login(email, password);
       switch (step) {
         case LoggedIn(:final session):
-          await _startSession(session.token, remember: rememberMe);
+          await _startSession(session, remember: rememberMe);
         case CodeSent(:final pendingToken):
           _askForLoginCode(email, password, pendingToken, rememberMe);
         case MustChangePassword():
@@ -341,7 +513,7 @@ class _CAPartnerAppState extends State<CAPartnerApp> {
           final step = await _api.verifyCode(pendingToken, code);
           switch (step) {
             case LoggedIn(:final session):
-              await _startSession(session.token, remember: rememberMe);
+              await _startSession(session, remember: rememberMe);
             case MustChangePassword(:final setupToken):
               _push(
                 PasswordScreen.firstLogin(
@@ -350,7 +522,7 @@ class _CAPartnerAppState extends State<CAPartnerApp> {
                       setupToken,
                       newPassword,
                     );
-                    await _startSession(session.token, remember: rememberMe);
+                    await _startSession(session, remember: rememberMe);
                   }),
                 ),
               );
@@ -370,11 +542,13 @@ class _CAPartnerAppState extends State<CAPartnerApp> {
   Future<void> _logOut() async {
     final token = _token;
     _token = null;
+    unawaited(_live.value?.stop());
+    _live.value = null;
     _capData?.stop();
     _capData = null;
     unawaited(widget.capRadio.disconnect());
     _showLogin();
-    await _api.forgetToken();
+    await _api.forgetLogin();
     if (token != null) {
       // Already logged out on this phone; the server only forgets it.
       await _attempt(() => _api.logout(token));
@@ -384,6 +558,8 @@ class _CAPartnerAppState extends State<CAPartnerApp> {
   @override
   void dispose() {
     _packets?.cancel();
+    _lifecycle.dispose();
+    _live.value?.stop();
     widget.capRadio.disconnect();
     _capData?.stop();
     super.dispose();
@@ -395,10 +571,12 @@ class _CAPartnerAppState extends State<CAPartnerApp> {
       title: 'CAPartner',
       debugShowCheckedModeBanner: false,
       navigatorKey: _navigatorKey,
+      scaffoldMessengerKey: _messengerKey,
       theme: ThemeData(
         fontFamily: 'Inter',
         colorScheme: .fromSeed(seedColor: AppColors.darkGreen),
       ),
+      builder: (context, child) => LiveBanner(live: _live, child: child!),
       home: SplashScreen(onContinue: _continueFromSplash),
     );
   }

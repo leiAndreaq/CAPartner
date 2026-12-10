@@ -36,6 +36,13 @@ class PrivacyPolicyScreen extends StatelessWidget {
           'data is never sold or shared for advertising.',
     ),
     (
+      Icons.videocam_outlined,
+      'Live view',
+      'While CAPartner is open, your station admin can start a live view of '
+          'your phone camera and microphone. A red banner shows while it is on, '
+          'you can end it there, and what is sent is recorded.',
+    ),
+    (
       Icons.schedule_rounded,
       'How long we keep it',
       'Vitals and location history are kept while your account is active. '

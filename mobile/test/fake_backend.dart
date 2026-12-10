@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -55,13 +56,48 @@ class FakeBackend {
   /// Uploaded clips' sizes in bytes, by event UID.
   final Map<String, int> clips = {};
 
+  /// Holds every clip upload back until it completes, when set.
+  Completer<void>? holdUploads;
+
+  // The live view, as `routes/live.js` keeps it.
+  bool wantLive = false;
+  bool isLive = false;
+  int liveSession = 0;
+  final List<Map<String, Object>> _toPhone = [];
+
+  /// What the phone sent the admin: its offer and candidates, then each
+  /// status it reported.
+  final List<Map<String, dynamic>> liveSignals = [];
+  final List<String> liveStatuses = [];
+
+  /// The admin presses Start live.
+  void adminStartsLive() {
+    wantLive = true;
+    liveSession++;
+    _toPhone.clear();
+  }
+
+  /// The admin presses Stop.
+  void adminStopsLive() => wantLive = false;
+
+  /// The admin's browser sends an "answer" or "ice" candidate.
+  void adminSends(String type, Map<String, Object> data) =>
+      _toPhone.add({'type': type, 'data': data, 'sessionId': liveSession});
+
   AuthApi api() =>
       AuthApi(client: MockClient(_handle), baseUrl: 'http://backend.test');
 
-  static const Map<String, Object> _loggedIn = {
+  /// True once the login has expired, or the admin has ended it: requests
+  /// that need one are turned down.
+  bool loginEnded = false;
+
+  late final Map<String, Object> _loggedIn = {
     'status': 'logged_in',
     'token': 'token-1',
-    'expiresAt': '2026-11-01T15:59:59.000Z',
+    'expiresAt': DateTime.now()
+        .toUtc()
+        .add(const Duration(days: 3))
+        .toIso8601String(),
     'enforcer': {
       'id': 'e1',
       'email': 'user@gmail.com',
@@ -74,8 +110,17 @@ class FakeBackend {
     http.Response reply(Object json, [int status = 200]) =>
         http.Response(jsonEncode(json), status);
 
+    if (loginEnded) {
+      if (request.headers.containsKey('Authorization')) {
+        return reply({'error': 'Please log in.'}, 401);
+      }
+      // Logging in again starts a login that works.
+      if (request.url.path == '/enforcer/login') loginEnded = false;
+    }
+
     if (request.url.path == '/enforcer/media') {
       final eventUid = request.url.queryParameters['eventUid']!;
+      await holdUploads?.future;
       clips[eventUid] = request.bodyBytes.length;
       return reply({'id': clips.length, 'status': 'created'});
     }
@@ -98,6 +143,29 @@ class FakeBackend {
         : jsonDecode(request.body) as Map<String, dynamic>;
 
     switch (request.url.path) {
+      case '/enforcer/live/poll':
+        final messages = [..._toPhone];
+        _toPhone.clear();
+        return reply({
+          'command': wantLive && !isLive
+              ? 'start'
+              : !wantLive && isLive
+              ? 'stop'
+              : null,
+          'sessionId': liveSession,
+          'iceServers': [
+            {'urls': 'stun:stun.test:3478'},
+          ],
+          'messages': messages,
+        });
+      case '/enforcer/live/signal':
+        liveSignals.add(body);
+        return reply({'ok': true});
+      case '/enforcer/live/status':
+        liveStatuses.add(body['state'] as String);
+        isLive = body['state'] == 'live';
+        if (!isLive) wantLive = false;
+        return reply({'ok': true});
       case '/enforcer/login':
         if (body['email'] != 'user@gmail.com' || body['password'] != password) {
           return reply({'error': 'Invalid email or password.'}, 401);

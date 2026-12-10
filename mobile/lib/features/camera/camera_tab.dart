@@ -8,6 +8,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 
 import 'package:capartner/features/camera/clip_player_screen.dart';
 import 'package:capartner/features/camera/recorded_clip.dart';
+import 'package:capartner/features/live/live_view.dart';
 import 'package:capartner/theme/app_colors.dart';
 import 'package:capartner/theme/app_text_styles.dart';
 
@@ -23,6 +24,7 @@ class CameraTab extends StatefulWidget {
     required this.location,
     this.clips = const [],
     this.onClipRecorded,
+    this.live,
   });
 
   /// Longest a single clip can run; recording stops by itself at this point.
@@ -40,6 +42,9 @@ class CameraTab extends StatefulWidget {
 
   /// Called with each finished clip.
   final ValueChanged<RecordedClip>? onClipRecorded;
+
+  /// The admin's live view. While it is on, it has the camera.
+  final LiveView? live;
 
   @override
   State<CameraTab> createState() => _CameraTabState();
@@ -82,23 +87,42 @@ class _CameraTabState extends State<CameraTab>
 
   Duration get _elapsed => CameraTab.maxClipLength * _clipProgress.value;
 
+  bool get _liveOn =>
+      widget.live != null && widget.live!.status.value != LiveStatus.off;
+
+  /// The camera being opened, if any.
+  Future<void>? _opening;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    widget.live?.releaseCamera = _release;
+    widget.live?.status.addListener(_onLiveChanged);
     _setUp();
+  }
+
+  /// Opens the camera again once a live view is done with it.
+  void _onLiveChanged() {
+    if (!mounted) return;
+    setState(() {});
+    if (!_liveOn && _controller == null && _cameras.isNotEmpty) {
+      _open(_cameraIndex);
+    }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _noticeTimer?.cancel();
+    widget.live?.status.removeListener(_onLiveChanged);
     final controller = _controller;
+    final Future<void>? closing;
     if (controller != null && controller.value.isRecordingVideo) {
       // Leaving the tab mid-recording still keeps the clip.
       final length = _elapsed;
       final onClipRecorded = widget.onClipRecorded;
-      controller
+      closing = controller
           .stopVideoRecording()
           .then(
             (file) => onClipRecorded?.call(
@@ -112,7 +136,11 @@ class _CameraTabState extends State<CameraTab>
           .catchError((Object _) {})
           .whenComplete(controller.dispose);
     } else {
-      controller?.dispose();
+      closing = controller?.dispose();
+    }
+    // A live view starting right after still waits for the camera.
+    if (widget.live?.releaseCamera == _release) {
+      widget.live!.releaseCamera = () async => await closing;
     }
     _clipProgress.dispose();
     super.dispose();
@@ -130,6 +158,7 @@ class _CameraTabState extends State<CameraTab>
   }
 
   Future<void> _release() async {
+    await _opening;
     // A clip being recorded is saved rather than lost.
     await _stopRecording();
     final controller = _controller;
@@ -156,7 +185,15 @@ class _CameraTabState extends State<CameraTab>
     }
   }
 
-  Future<void> _open(int index) async {
+  Future<void> _open(int index) {
+    if (_liveOn) {
+      _cameraIndex = index;
+      return Future.value();
+    }
+    return _opening = _openNow(index);
+  }
+
+  Future<void> _openNow(int index) async {
     final previous = _controller;
     // Clips have sound unless the microphone was refused.
     final controller = CameraController(
@@ -178,12 +215,13 @@ class _CameraTabState extends State<CameraTab>
           !_micDenied) {
         // Without the microphone the camera still works; record silently.
         _micDenied = true;
-        return _open(index);
+        return _openNow(index);
       }
       _showError(error);
       return;
     }
-    if (!mounted) {
+    // A live view may have started while this one was opening.
+    if (!mounted || _liveOn) {
       await controller.dispose();
       return;
     }
@@ -207,7 +245,7 @@ class _CameraTabState extends State<CameraTab>
   }
 
   Future<void> _switchCamera() async {
-    if (_busy || _isRecording || _cameras.length < 2) return;
+    if (_busy || _isRecording || _liveOn || _cameras.length < 2) return;
     _busy = true;
     await _open((_cameraIndex + 1) % _cameras.length);
     _busy = false;
@@ -420,10 +458,15 @@ class _CameraTabState extends State<CameraTab>
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 32),
                 child: Center(
-                  child: _error == null
+                  child: _error == null && !_liveOn
                       ? const CircularProgressIndicator(color: AppColors.white)
                       : Text(
-                          _error!,
+                          switch (widget.live?.status.value) {
+                            LiveStatus.starting || LiveStatus.live =>
+                              'Your camera is being shown live to your admin.',
+                            LiveStatus.ending => 'Saving the live recording…',
+                            _ => _error!,
+                          },
                           textAlign: TextAlign.center,
                           style: appTextStyle(
                             fontSize: 13,

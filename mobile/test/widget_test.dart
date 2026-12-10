@@ -1052,10 +1052,12 @@ void main() {
     await tester.tap(find.text('Press & hold'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('Hold the button until the ring fills.'), findsOneWidget);
-    expect(find.text('SOS Sent'), findsNothing);
+    expect(find.text('SOS Not Sent Yet'), findsNothing);
 
     await holdOn(find.text('Press & hold'));
-    expect(find.text('SOS Sent'), findsOneWidget);
+    // Nothing here confirms the server has it, so it is not shown as sent.
+    expect(find.text('SOS Not Sent Yet'), findsOneWidget);
+    expect(find.text('SOS Sent'), findsNothing);
     expect(find.text('Admin · Station'), findsOneWidget);
 
     // Neither a tap nor the back button closes the modal.
@@ -1064,12 +1066,79 @@ void main() {
     expect(find.text('Keep holding until the button fills.'), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pump(const Duration(milliseconds: 400));
-    expect(find.text('SOS Sent'), findsOneWidget);
+    expect(find.text('SOS Not Sent Yet'), findsOneWidget);
 
     await holdOn(find.text('Cancel Alarm'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(SosScreen), findsNothing);
     expect(find.text('Heart Rate'), findsOneWidget);
+  });
+
+  testWidgets('The SOS modal says when the admin does not have the SOS', (
+    WidgetTester tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 844));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    AlertRecord sos(SyncState state, [String? error]) => AlertRecord(
+      eventUid: 'sos-1',
+      type: 'sos',
+      origin: 'mobile_app',
+      title: 'Manual SOS sent',
+      detail: 'SOS sent from the CAPartner app',
+      occurredAt: DateTime.now().toUtc(),
+      syncState: state,
+      syncError: error,
+    );
+    final alerts = ValueNotifier<List<AlertRecord>>([]);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SosScreen(
+          location: 'Vicas Market',
+          alerts: alerts,
+          onSend: () async {
+            alerts.value = [sos(SyncState.pending)];
+            return 'sos-1';
+          },
+        ),
+      ),
+    );
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.text('Press & hold')),
+    );
+    for (var i = 0; i < 25; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    await gesture.up();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+
+    // No signal yet.
+    expect(find.text('SOS Not Sent Yet'), findsOneWidget);
+    expect(find.text('Waiting for signal to send'), findsOneWidget);
+    expect(find.text('Pressed at'), findsOneWidget);
+    expect(find.text('Sent at'), findsNothing);
+    expect(find.textContaining('has been alerted'), findsNothing);
+
+    // The server turns it down.
+    alerts.value = [sos(SyncState.rejected, 'title and detail are required.')];
+    await tester.pump();
+    expect(find.text('SOS Not Sent'), findsOneWidget);
+    expect(
+      find.text('Not accepted: title and detail are required.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Call for help another way'), findsOneWidget);
+    expect(find.textContaining('has been alerted'), findsNothing);
+    expect(find.text('Sent · waiting for admin'), findsNothing);
+
+    // Only once the server has it does the modal say it was sent.
+    alerts.value = [sos(SyncState.sent)];
+    await tester.pump();
+    expect(find.text('SOS Sent'), findsOneWidget);
+    expect(find.text('Sent at'), findsOneWidget);
+    expect(find.textContaining('has been alerted'), findsOneWidget);
   });
 
   testWidgets('The SOS modal changes once the admin acknowledges it', (
@@ -1486,7 +1555,7 @@ void main() {
           radio: FakeCapRadio(),
           assignedCap: 'CAP-014',
           onUnauthorized: unauthorized.add,
-          onDone: (name) => paired = name,
+          onDone: (cap) => paired = cap.name,
         ),
       ),
     );

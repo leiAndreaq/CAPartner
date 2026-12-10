@@ -10,17 +10,19 @@ import 'package:capartner/theme/app_text_styles.dart';
 /// that sends an SOS to the admin once it is held down for
 /// [SosScreen.holdDuration], so a stray touch cannot send one.
 ///
-/// Once sent, an emergency modal confirms it; holding its Cancel Alarm
-/// button is the only way back to the dashboard. [onSend] stores the SOS on
-/// the phone, which sends it to the admin as soon as there is signal. The
-/// modal follows the SOS in [alerts] and changes to "acknowledged, help is on
-/// the way" once the admin has acknowledged it.
+/// Once held, an emergency modal opens; holding its Cancel Alarm button is
+/// the only way back to the dashboard. [onSend] stores the SOS on the phone,
+/// which sends it to the admin as soon as there is signal. The modal follows
+/// the SOS in [alerts]: not sent yet (or turned down by the server), sent, and
+/// then "acknowledged, help is on the way" once the admin has acknowledged it.
 class SosScreen extends StatefulWidget {
   const SosScreen({
     super.key,
     required this.location,
     this.onSend,
     this.alerts,
+    this.loginEnded,
+    this.onLogIn,
   });
 
   /// Where the user is, sent with the alert.
@@ -32,6 +34,12 @@ class SosScreen extends StatefulWidget {
 
   /// The alerts on this phone, to follow the SOS in.
   final ValueListenable<List<AlertRecord>>? alerts;
+
+  /// True once the server has ended the login, so nothing is being sent.
+  final ValueListenable<bool>? loginEnded;
+
+  /// Opens the login screen, offered while [loginEnded].
+  final VoidCallback? onLogIn;
 
   /// How long a button must be held to send or cancel.
   static const Duration holdDuration = Duration(seconds: 2);
@@ -81,9 +89,15 @@ class _SosScreenState extends State<SosScreen>
         sentAt: sentAt,
         alertId: alertId,
         alerts: widget.alerts,
+        loginEnded: widget.loginEnded,
+        onLogIn: widget.onLogIn,
       ),
     );
-    if (mounted) Navigator.of(context).pop();
+    // Not when the modal went because another screen, such as the login,
+    // replaced everything.
+    if (mounted && (ModalRoute.of(context)?.isCurrent ?? false)) {
+      Navigator.of(context).pop();
+    }
   }
 
   @override
@@ -343,14 +357,31 @@ class _SosScreenState extends State<SosScreen>
   }
 }
 
-/// Confirms the SOS went out, and what became of it: waiting for signal,
-/// sent, then acknowledged by the admin. Only holding its button closes it.
+/// How far an SOS has got.
+enum _SosStage {
+  /// Saved on the phone; the server does not have it.
+  waiting,
+
+  /// Turned down by the server, so it will not reach the admin.
+  rejected,
+
+  /// On the server, for the admin to see.
+  sent,
+
+  /// Answered by the admin.
+  acknowledged,
+}
+
+/// Says what became of the SOS, never claiming the admin has it before the
+/// server does. Only holding its button closes it.
 class _EmergencyModal extends StatefulWidget {
   const _EmergencyModal({
     required this.location,
     required this.sentAt,
     this.alertId,
     this.alerts,
+    this.loginEnded,
+    this.onLogIn,
   });
 
   final String location;
@@ -359,6 +390,8 @@ class _EmergencyModal extends StatefulWidget {
   /// The SOS being followed in [alerts].
   final String? alertId;
   final ValueListenable<List<AlertRecord>>? alerts;
+  final ValueListenable<bool>? loginEnded;
+  final VoidCallback? onLogIn;
 
   @override
   State<_EmergencyModal> createState() => _EmergencyModalState();
@@ -376,22 +409,66 @@ class _EmergencyModalState extends State<_EmergencyModal> {
 
   @override
   Widget build(BuildContext context) {
-    final alerts = widget.alerts;
-    if (alerts == null) return _buildDialog(null);
-    return ValueListenableBuilder<List<AlertRecord>>(
-      valueListenable: alerts,
-      builder: (context, alerts, _) => _buildDialog(_record(alerts)),
+    return ListenableBuilder(
+      listenable: Listenable.merge([widget.alerts, widget.loginEnded]),
+      builder: (context, _) =>
+          _buildDialog(_record(widget.alerts?.value ?? const [])),
     );
   }
 
   Widget _buildDialog(AlertRecord? record) {
-    final acknowledged = record?.acknowledgedAt != null;
-    final status = acknowledged
-        ? 'Acknowledged by admin'
+    // Until the stored SOS shows up in the alerts, it has not been sent.
+    final stage = record?.acknowledgedAt != null
+        ? _SosStage.acknowledged
         : switch (record?.syncState) {
-            SyncState.pending => 'Waiting for signal to send',
-            _ => 'Sent · waiting for admin',
+            SyncState.sent => _SosStage.sent,
+            SyncState.rejected => _SosStage.rejected,
+            SyncState.pending || null => _SosStage.waiting,
           };
+    final acknowledged = stage == _SosStage.acknowledged;
+    final reachedAdmin = acknowledged || stage == _SosStage.sent;
+    final loginEnded = widget.loginEnded?.value ?? false;
+    // An ended login holds back a waiting SOS, and the answer to a sent one.
+    final offerLogin =
+        loginEnded && (stage == _SosStage.waiting || stage == _SosStage.sent);
+    var (title, subtitle, message, status) = switch (stage) {
+      _SosStage.waiting => (
+        'SOS Not Sent Yet',
+        'Your admin has not received it',
+        'Your SOS is saved on this phone. Keep CAPartner open so it can keep '
+            'trying to send it, and call for help another way if you can.',
+        'Waiting for signal to send',
+      ),
+      _SosStage.rejected => (
+        'SOS Not Sent',
+        'The server did not accept it',
+        'Your admin has not received your SOS, and the app will not send it '
+            'again. Call for help another way now.',
+        'Not accepted: ${record?.syncError ?? 'no reason given'}',
+      ),
+      _SosStage.sent => (
+        'SOS Sent',
+        'Waiting for your admin to acknowledge',
+        'Your admin has been alerted with your location and vitals. Stay '
+            'where you are if it is safe to do so.',
+        'Sent · waiting for admin',
+      ),
+      _SosStage.acknowledged => (
+        'SOS Acknowledged',
+        'Help is on the way',
+        'Your admin acknowledged your alert and help is on the way. Stay '
+            'where you are if it is safe to do so.',
+        'Acknowledged by admin',
+      ),
+    };
+    if (offerLogin && stage == _SosStage.waiting) {
+      message =
+          'Your SOS is saved on this phone, but your login has ended. Log in '
+          'again to send it, and call for help another way if you can.';
+      status = 'Waiting for you to log in';
+    } else if (offerLogin) {
+      status = 'Sent · log in to see the answer';
+    }
     return PopScope(
       canPop: false,
       child: Dialog(
@@ -404,20 +481,14 @@ class _EmergencyModalState extends State<_EmergencyModal> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _buildBanner(acknowledged),
+              _buildBanner(stage, title, subtitle),
               Padding(
                 padding: const EdgeInsets.all(20),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text(
-                      acknowledged
-                          ? 'Your admin acknowledged your alert and help is '
-                                'on the way. Stay where you are if it is safe '
-                                'to do so.'
-                          : 'Your admin has been alerted with your location '
-                                'and vitals. Stay where you are if it is safe '
-                                'to do so.',
+                      message,
                       textAlign: TextAlign.center,
                       style: appTextStyle(
                         fontSize: 14,
@@ -436,16 +507,19 @@ class _EmergencyModalState extends State<_EmergencyModal> {
                       ),
                       child: Column(
                         children: [
-                          const _DetailRow(
+                          _DetailRow(
                             icon: Icons.admin_panel_settings_outlined,
-                            label: 'Sent to',
+                            label: reachedAdmin ? 'Sent to' : 'To',
                             value: 'Admin · Station',
                           ),
                           const SizedBox(height: 10),
                           _DetailRow(
-                            icon: acknowledged
-                                ? Icons.check_circle_rounded
-                                : Icons.hourglass_top_rounded,
+                            icon: switch (stage) {
+                              _SosStage.acknowledged =>
+                                Icons.check_circle_rounded,
+                              _SosStage.rejected => Icons.error_rounded,
+                              _ => Icons.hourglass_top_rounded,
+                            },
                             label: 'Status',
                             value: status,
                           ),
@@ -458,13 +532,32 @@ class _EmergencyModalState extends State<_EmergencyModal> {
                           const SizedBox(height: 10),
                           _DetailRow(
                             icon: Icons.schedule_rounded,
-                            label: 'Sent at',
+                            label: reachedAdmin ? 'Sent at' : 'Pressed at',
                             value: widget.sentAt.format(context),
                           ),
                         ],
                       ),
                     ),
                     const SizedBox(height: 20),
+                    if (offerLogin) ...[
+                      FilledButton(
+                        onPressed: widget.onLogIn,
+                        style: FilledButton.styleFrom(
+                          backgroundColor: AppColors.darkGreen,
+                          foregroundColor: AppColors.white,
+                          minimumSize: const Size.fromHeight(52),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        child: Text(
+                          stage == _SosStage.waiting
+                              ? 'Log in to send it'
+                              : 'Log in again',
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
                     _buildCancelButton(acknowledged),
                     const SizedBox(height: 8),
                     Text(
@@ -495,9 +588,9 @@ class _EmergencyModalState extends State<_EmergencyModal> {
     );
   }
 
-  Widget _buildBanner(bool acknowledged) {
+  Widget _buildBanner(_SosStage stage, String title, String subtitle) {
     return Container(
-      color: acknowledged ? AppColors.green : AppColors.red,
+      color: stage == _SosStage.acknowledged ? AppColors.green : AppColors.red,
       padding: const EdgeInsets.fromLTRB(20, 24, 20, 20),
       child: Column(
         children: [
@@ -509,16 +602,20 @@ class _EmergencyModalState extends State<_EmergencyModal> {
               shape: BoxShape.circle,
             ),
             child: Icon(
-              acknowledged
-                  ? Icons.check_rounded
-                  : Icons.emergency_share_rounded,
+              switch (stage) {
+                _SosStage.waiting => Icons.hourglass_top_rounded,
+                _SosStage.rejected => Icons.error_outline_rounded,
+                _SosStage.sent => Icons.emergency_share_rounded,
+                _SosStage.acknowledged => Icons.check_rounded,
+              },
               size: 34,
               color: AppColors.white,
             ),
           ),
           const SizedBox(height: 12),
           Text(
-            acknowledged ? 'SOS Acknowledged' : 'SOS Sent',
+            title,
+            textAlign: TextAlign.center,
             style: appTextStyle(
               fontSize: 24,
               lineHeight: 30,
@@ -528,9 +625,8 @@ class _EmergencyModalState extends State<_EmergencyModal> {
           ),
           const SizedBox(height: 4),
           Text(
-            acknowledged
-                ? 'Help is on the way'
-                : 'Waiting for your admin to acknowledge',
+            subtitle,
+            textAlign: TextAlign.center,
             style: appTextStyle(
               fontSize: 14,
               lineHeight: 20,

@@ -3,6 +3,10 @@
     <uses-permission android:name="android.permission.CAMERA"/>
     <!-- Sound on recorded clips. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <!-- The admin's live view (WebRTC). -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE"/>
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
     <!-- The backend, and the map tiles on the Dashboard and Map tabs. -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <!-- The user's own position on the map, and with an SOS, while the app

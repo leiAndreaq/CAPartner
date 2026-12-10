@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'package:capartner/features/auth/user_profile.dart';
 import 'package:capartner/features/auth/widgets/auth_widgets.dart';
 import 'package:capartner/features/auth/widgets/verification_layout.dart';
 import 'package:capartner/features/pairing/cap_radio.dart';
@@ -13,8 +14,7 @@ import 'package:capartner/features/pairing/phone_bluetooth.dart';
 ///
 /// The phone's Bluetooth is switched on (after Android's prompt), [radio]
 /// scans for caps and connects to the one picked, and stays connected after.
-/// [onDone] is called with the name of the paired cap when the user leaves
-/// the last step.
+/// [onDone] is called with the paired cap when the user leaves the last step.
 class PairingScreen extends StatefulWidget {
   const PairingScreen({
     super.key,
@@ -34,7 +34,7 @@ class PairingScreen extends StatefulWidget {
   /// Called with the name of a cap the user tried to pair that is not theirs,
   /// so the attempt can be logged and reported to the admin.
   final ValueChanged<String>? onUnauthorized;
-  final ValueChanged<String>? onDone;
+  final ValueChanged<PairingDevice>? onDone;
   final PhoneBluetooth bluetooth;
 
   @override
@@ -158,7 +158,8 @@ class _PairingScreenState extends State<PairingScreen> {
       );
       return;
     }
-    if (_capKey(device.name) != _capKey(widget.assignedCap)) {
+    final account = UserProfile(email: '', assignedCap: widget.assignedCap);
+    if (!account.isAssigned(device.name)) {
       widget.onUnauthorized?.call(device.name);
       setState(
         () => _error =
@@ -186,10 +187,6 @@ class _PairingScreenState extends State<PairingScreen> {
       });
     }
   }
-
-  /// "CAP-001", "CAP 001" and "cap001" are the same cap.
-  static String _capKey(String name) =>
-      name.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
 
   @override
   Widget build(BuildContext context) {
@@ -244,7 +241,7 @@ class _PairingScreenState extends State<PairingScreen> {
               '${_selected!.name} is now streaming vitals to your station.',
           body: _buildConnected(),
           buttonLabel: 'Go To Dashboard',
-          onButtonPressed: () => widget.onDone?.call(_selected!.name),
+          onButtonPressed: () => widget.onDone?.call(_selected!),
         ),
       },
     );

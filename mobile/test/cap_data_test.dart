@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -54,6 +55,80 @@ void main() {
   tearDown(() async {
     await data.stop();
     await database.close();
+  });
+
+  /// Waits for the sends under way to make [done] true.
+  Future<void> until(bool Function() done) async {
+    for (var i = 0; i < 300 && !done(); i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(done(), isTrue);
+  }
+
+  Future<RecordedClip> recordClip() {
+    final file = File('${clips.path}/recording.tmp')
+      ..writeAsBytesSync([1, 2, 3]);
+    return data.saveClip(
+      RecordedClip(
+        path: file.path,
+        recordedAt: DateTime.now(),
+        length: const Duration(seconds: 3),
+      ),
+    );
+  }
+
+  test('An SOS does not wait for a clip being uploaded', () async {
+    final upload = backend.holdUploads = Completer<void>();
+    await recordClip();
+    // Let the sync get as far as the upload.
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+
+    await data.sendSos();
+    await until(() => backend.alerts.isNotEmpty);
+    expect(backend.clips, isEmpty);
+
+    upload.complete();
+    await data.sync();
+    expect(backend.clips, hasLength(1));
+    expect(backend.alerts, hasLength(1));
+  });
+
+  test('Clips wait while a live view needs the connection', () async {
+    data.holdClips = true;
+    await recordClip();
+    await data.sync();
+    await data.sync();
+    expect(backend.clips, isEmpty);
+
+    data.holdClips = false;
+    await until(() => backend.clips.isNotEmpty);
+  });
+
+  test('An ended login is reported once and nothing is lost', () async {
+    await data.stop();
+    var reported = 0;
+    data = CapData(
+      database: database,
+      api: backend.api(),
+      owner: 'user@gmail.com',
+      token: 'token-1',
+      clipsDirectory: clips,
+      onLoginEnded: () => reported++,
+    );
+    backend.loginEnded = true;
+    await data.start();
+    await data.receiveJson(packet(1, heartRate: 80));
+    await data.sendSos();
+    await data.sync();
+    await data.checkAcknowledgements();
+
+    expect(reported, 1);
+    expect(data.loginEnded.value, isTrue);
+    expect(backend.alerts, isEmpty);
+    expect(backend.readings, isEmpty);
+    final waiting = await database.alerts('user@gmail.com', pendingOnly: true);
+    expect(waiting, hasLength(1));
+    expect(await database.pendingReadings('user@gmail.com', 10), hasLength(1));
   });
 
   test('Cap packets are stored and sent to the backend once', () async {

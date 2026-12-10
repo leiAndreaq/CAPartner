@@ -32,7 +32,13 @@ class BleCapRadio implements CapRadio {
   BluetoothDevice? _device;
   StreamSubscription<BluetoothConnectionState>? _state;
   StreamSubscription<List<int>>? _values;
-  bool _reconnecting = false;
+
+  /// Goes up each time [_device] is let go, so that work still under way for
+  /// an earlier link stops.
+  int _link = 0;
+
+  /// The link being reconnected, if any.
+  int? _reconnecting;
 
   @override
   Stream<String> get packets => _packets.stream;
@@ -111,32 +117,56 @@ class BleCapRadio implements CapRadio {
     if (_device == next && next.isConnected) return;
     await disconnect();
     _device = next;
+    final link = _link;
     try {
-      await _open(next);
+      await _open(next, link);
     } catch (_) {
-      if (_device == next) await disconnect();
+      if (link == _link) await disconnect();
       throw CapRadioException(
         "Couldn't connect to ${device.name}. Keep it close and try again.",
       );
     }
-    _state = next.connectionState.listen((state) {
-      if (state == BluetoothConnectionState.disconnected) _reconnect(next);
-    });
+    if (link == _link) _watch(next);
+  }
+
+  @override
+  void keepConnected(PairingDevice device) {
+    final next = BluetoothDevice.fromId(device.id);
+    if (_device == next) return;
+    // Lets go of the old link at once; its clean-up finishes on its own.
+    unawaited(disconnect());
+    _device = next;
+    _watch(next);
+    unawaited(_reconnect(next, now: true));
   }
 
   @override
   Future<void> disconnect() async {
     final device = _device;
+    final state = _state;
+    final values = _values;
     _device = null;
-    await _state?.cancel();
-    await _values?.cancel();
     _state = null;
     _values = null;
+    _link++;
+    await state?.cancel();
+    await values?.cancel();
     await device?.disconnect();
   }
 
-  /// Connects to [device] and subscribes to its readings.
-  Future<void> _open(BluetoothDevice device) async {
+  /// Reconnects to [device] whenever it drops.
+  void _watch(BluetoothDevice device) {
+    _state = device.connectionState.listen((state) {
+      if (state == BluetoothConnectionState.disconnected) _reconnect(device);
+    });
+  }
+
+  /// Connects to [device] and subscribes to its readings, giving up if [link]
+  /// is let go meanwhile.
+  Future<void> _open(BluetoothDevice device, int link) async {
+    // Whether this attempt must leave the connection to a newer one.
+    bool replaced() => link != _link && _device == device;
+
     // A larger MTU is asked for on connecting, so a packet fits in one
     // notification.
     await device.connect(license: License.nonprofit, timeout: connectTimeout);
@@ -149,35 +179,43 @@ class BleCapRadio implements CapRadio {
             (c) => c.uuid == readings,
             orElse: () => throw const CapRadioException('Not a Smart Cap.'),
           );
-      await _values?.cancel();
+      if (link != _link) {
+        if (!replaced()) await device.disconnect();
+        return;
+      }
+      final before = _values;
       _values = characteristic.onValueReceived.listen(
         (value) => _packets.add(utf8.decode(value, allowMalformed: true)),
       );
+      await before?.cancel();
       await characteristic.setNotifyValue(true);
     } catch (_) {
       // Connected but not listening is no use: drop it, to start over.
-      await device.disconnect();
+      if (!replaced()) await device.disconnect();
       rethrow;
     }
   }
 
   /// Tries to get [device] back until it is connected again, or another cap
-  /// (or none) is wanted.
-  Future<void> _reconnect(BluetoothDevice device) async {
-    if (_reconnecting) return;
-    _reconnecting = true;
+  /// (or none) is wanted. The first try waits [retryDelay] unless [now].
+  Future<void> _reconnect(BluetoothDevice device, {bool now = false}) async {
+    final link = _link;
+    if (_reconnecting == link) return;
+    _reconnecting = link;
+    var wait = !now;
     try {
-      while (_device == device && !device.isConnected) {
-        await Future<void>.delayed(retryDelay);
-        if (_device != device) return;
+      while (link == _link && !device.isConnected) {
+        if (wait) await Future<void>.delayed(retryDelay);
+        wait = true;
+        if (link != _link) return;
         try {
-          await _open(device);
+          await _open(device, link);
         } catch (_) {
           // Out of range or switched off: try again.
         }
       }
     } finally {
-      _reconnecting = false;
+      if (_reconnecting == link) _reconnecting = null;
     }
   }
 

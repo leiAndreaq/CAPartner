@@ -3,7 +3,6 @@ import { Icon } from '@iconify/react';
 import { loadSession } from '../api';
 import { useAlerts } from '../alertsWatcher';
 import ConfirmDialog from './ConfirmDialog';
-import GatewayToast from './GatewayToast';
 import { ALERT_TYPE_LABELS, alertTone, formatDateTime } from '../format';
 import './Navbar.css';
 
@@ -262,9 +261,6 @@ export default function Navbar({ activeTab = 'Overview', onTabChange, userRole =
           );
         })}
       </nav>
-
-      {/* DATE AND TIME: floating, draggable, click to fold */}
-      <GatewayToast />
 
       {/* LOG OUT CONFIRMATION */}
       {showLogoutModal && (

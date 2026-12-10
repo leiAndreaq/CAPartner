@@ -158,9 +158,11 @@ router.post('/telemetry', requireEnforcer, async (req, res) => {
   }
 });
 
-// ALERTS: { eventUid, type: 'sos'|'health', origin: 'mobile_app'|'cap_button'|'vitals_rule',
+// ALERTS: { eventUid, type: 'sos'|'health'|'device',
+//           origin: 'mobile_app'|'cap_button'|'vitals_rule'|'system',
 //           title, detail, occurredAt, locationText?, latitude?, longitude?,
 //           heartRateBpm?, bodyTempC?, sosHoldSeconds? }
+//   device + system: the app refused to pair a cap that is not the enforcer's.
 router.post('/alerts', requireEnforcer, async (req, res) => {
   const b = req.body;
   const eventUid = String(b.eventUid || '');
@@ -170,6 +172,7 @@ router.post('/alerts', requireEnforcer, async (req, res) => {
     'sos:mobile_app': 'manual',
     'sos:cap_button': 'manual',
     'health:vitals_rule': 'auto',
+    'device:system': 'system',
   };
   const source = kinds[`${b.type}:${b.origin}`];
   if (!source) return res.status(400).json({ error: 'Unknown alert type or origin.' });

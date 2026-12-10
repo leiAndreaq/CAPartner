@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:capartner/data/cap_reading.dart';
 import 'package:capartner/data/local_database.dart';
 import 'package:capartner/features/auth/auth_api.dart';
+import 'package:capartner/features/auth/user_profile.dart';
 import 'package:capartner/features/camera/recorded_clip.dart';
 import 'package:capartner/features/dashboard/vitals.dart';
 
@@ -24,6 +25,10 @@ import 'package:capartner/features/dashboard/vitals.dart';
 ///
 /// [vitals] and [alerts] follow the database, for the dashboard and the
 /// Alerts tab.
+///
+/// Once the server says the login has ended, [loginEnded] turns true and
+/// nothing more is sent: records are still stored, and go up after the
+/// account logs in again.
 class CapData {
   CapData({
     required LocalDatabase database,
@@ -31,12 +36,21 @@ class CapData {
     required this.owner,
     required this._token,
     this._clipsDirectory,
+    this.onLoginEnded,
+    this._onProfile,
   }) : _db = database;
 
   final LocalDatabase _db;
   final AuthApi _api;
   final String _token;
   final Directory? _clipsDirectory;
+
+  /// Called once, when the server says the login has ended.
+  final void Function()? onLoginEnded;
+
+  /// For an app that opened on the profile saved on the phone: called once
+  /// with the server's, as soon as it is in reach.
+  Future<void> Function(UserProfile profile)? _onProfile;
 
   /// Email of the account the data belongs to.
   final String owner;
@@ -54,6 +68,7 @@ class CapData {
 
   final ValueNotifier<Vitals> vitals = ValueNotifier(Vitals.empty);
   final ValueNotifier<List<AlertRecord>> alerts = ValueNotifier(const []);
+  final ValueNotifier<bool> loginEnded = ValueNotifier(false);
 
   Timer? _timer;
   Timer? _ackTimer;
@@ -62,6 +77,20 @@ class CapData {
   Future<void>? _running;
   bool _syncAgain = false;
   bool _stopped = false;
+
+  /// The sending of alerts in progress, if any.
+  Future<void>? _sendingAlerts;
+  bool _alertsAgain = false;
+
+  bool _holdClips = false;
+
+  /// While true, clips are not uploaded, so they do not take the connection a
+  /// live view needs. They go up when it turns false.
+  set holdClips(bool hold) {
+    if (_holdClips == hold) return;
+    _holdClips = hold;
+    if (!hold) unawaited(sync());
+  }
 
   /// Starts following the database and syncing.
   Future<void> start() async {
@@ -80,6 +109,7 @@ class CapData {
     _ackTimer?.cancel();
     _db.removeListener(_refresh);
     await _running;
+    await _sendingAlerts?.then((_) {}, onError: (Object _) {});
   }
 
   /// Stores a packet from the cap, the JSON in docs/cap-data-format.md.
@@ -120,8 +150,10 @@ class CapData {
         owner,
         _healthAlert(reading, thresholds, heartRate: heartRate),
       );
+      _sendNewAlert();
+    } else {
+      unawaited(sync());
     }
-    unawaited(sync());
   }
 
   /// A health alert for [reading]; about its heart rate when [heartRate],
@@ -170,7 +202,7 @@ class CapData {
   /// show it. Does nothing when no SOS is waiting, and tries again later when
   /// the backend is out of reach.
   Future<void> checkAcknowledgements() async {
-    if (_stopped) return;
+    if (_stopped || loginEnded.value) return;
     final since = DateTime.now().toUtc().subtract(ackWindow);
     for (final alert in await _db.alerts(owner)) {
       if (_stopped) return;
@@ -183,10 +215,18 @@ class CapData {
       try {
         final at = await _api.alertAcknowledgedAt(_token, alert.eventUid);
         if (at != null) await _db.markAlertAcknowledged(alert.eventUid, at);
-      } on ApiException {
+      } on ApiException catch (e) {
+        checkLogin(e);
         return;
       }
     }
+  }
+
+  /// Notes that the login has ended when [e] says so.
+  void checkLogin(ApiException e) {
+    if (e.statusCode != 401 || _stopped || loginEnded.value) return;
+    loginEnded.value = true;
+    onLoginEnded?.call();
   }
 
   /// Raises an SOS from the app's SOS button, or the cap's
@@ -217,7 +257,7 @@ class CapData {
         sosHoldSeconds: holdSeconds,
       ),
     );
-    unawaited(sync());
+    _sendNewAlert();
     return eventUid;
   }
 
@@ -243,7 +283,7 @@ class CapData {
         occurredAt: DateTime.now().toUtc(),
       ),
     );
-    unawaited(sync());
+    _sendNewAlert();
   }
 
   /// Moves a clip from the camera's temporary file into the app's own
@@ -290,7 +330,7 @@ class CapData {
   /// out of reach, to try again later. Called while a sync is running, it
   /// waits for that one, which then goes round once more for what is new.
   Future<void> sync() {
-    if (_stopped) return Future.value();
+    if (_stopped || loginEnded.value) return Future.value();
     final running = _running;
     if (running != null) {
       _syncAgain = true;
@@ -305,20 +345,66 @@ class CapData {
         _syncAgain = false;
         await _syncOnce();
       } while (_syncAgain && !_stopped);
-    } on ApiException {
-      // Out of reach or logged out: the timer tries again.
+    } on ApiException catch (e) {
+      // Out of reach: the timer tries again. Logged out: that is reported.
+      checkLogin(e);
     }
+  }
+
+  /// Sends a just-stored alert at once, even while a long upload holds up the
+  /// rest of the sync, then syncs.
+  void _sendNewAlert() {
+    if (_stopped || loginEnded.value) return;
+    unawaited(
+      _sendAlerts().then(
+        (_) {},
+        onError: (Object e) {
+          // Out of reach: the sync below, or the next, tries again.
+          if (e is ApiException) checkLogin(e);
+        },
+      ),
+    );
+    unawaited(sync());
+  }
+
+  /// Sends the waiting alerts. Called while that is under way, it waits for
+  /// it, which then goes round once more for what is new.
+  Future<void> _sendAlerts() {
+    final sending = _sendingAlerts;
+    if (sending != null) {
+      _alertsAgain = true;
+      return sending;
+    }
+    return _sendingAlerts = _alertLoop().whenComplete(
+      () => _sendingAlerts = null,
+    );
+  }
+
+  Future<void> _alertLoop() async {
+    do {
+      _alertsAgain = false;
+      for (final alert in await _db.alerts(owner, pendingOnly: true)) {
+        if (_stopped) return;
+        await _send(
+          () => _api.sendAlert(_token, alert),
+          (state, [error]) => _db.markAlert(alert.eventUid, state, error),
+        );
+      }
+    } while (_alertsAgain && !_stopped);
   }
 
   Future<void> _syncOnce() async {
     // Alerts go first, so an SOS is never held up by the thresholds fetch
     // or the readings upload failing.
-    for (final alert in await _db.alerts(owner, pendingOnly: true)) {
+    await _sendAlerts();
+    if (_stopped) return;
+
+    final onProfile = _onProfile;
+    if (onProfile != null) {
+      final profile = await _api.me(_token);
       if (_stopped) return;
-      await _send(
-        () => _api.sendAlert(_token, alert),
-        (state, [error]) => _db.markAlert(alert.eventUid, state, error),
-      );
+      _onProfile = null;
+      await onProfile(profile);
     }
 
     await _db.saveThresholds(await _api.fetchThresholds(_token));
@@ -339,6 +425,7 @@ class CapData {
 
     for (final clip in await _db.clips(owner, pendingOnly: true)) {
       if (_stopped) return;
+      if (_holdClips) break;
       await _send(
         () => _api.uploadClip(_token, clip),
         (state, [error]) => _db.markClip(clip.id, state, error),

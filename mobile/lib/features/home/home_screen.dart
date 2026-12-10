@@ -14,6 +14,7 @@ import 'package:capartner/features/camera/recorded_clip.dart';
 import 'package:capartner/features/dashboard/dashboard_tab.dart';
 import 'package:capartner/features/dashboard/vitals.dart';
 import 'package:capartner/features/home/home_widgets.dart';
+import 'package:capartner/features/live/live_view.dart';
 import 'package:capartner/features/map/live_location.dart';
 import 'package:capartner/features/map/map_tab.dart';
 import 'package:capartner/features/sos/sos_screen.dart';
@@ -47,6 +48,9 @@ class HomeScreen extends StatefulWidget {
     this.onSosSent,
     this.vitals,
     this.alerts,
+    this.loginEnded,
+    this.onLogIn,
+    this.live,
     this.liveLocation,
     this.initialClips = const [],
     this.onSaveClip,
@@ -74,6 +78,15 @@ class HomeScreen extends StatefulWidget {
 
   /// Alerts raised on this phone, newest first; none shown when not given.
   final ValueListenable<List<AlertRecord>>? alerts;
+
+  /// True once the server has ended the login, so nothing is being sent.
+  final ValueListenable<bool>? loginEnded;
+
+  /// Opens the login screen, offered while [loginEnded].
+  final VoidCallback? onLogIn;
+
+  /// The admin's live view, which takes the camera from the Camera tab.
+  final LiveView? live;
 
   /// The phone's GPS, followed while the screen is open.
   final LiveLocation? liveLocation;
@@ -105,6 +118,8 @@ class _HomeScreenState extends State<HomeScreen> {
     super.initState();
     widget.vitals?.addListener(_onDataChanged);
     widget.alerts?.addListener(_onDataChanged);
+    widget.loginEnded?.addListener(_onDataChanged);
+    widget.live?.recorded.addListener(_onLiveRecording);
     widget.liveLocation?.fix.addListener(_onDataChanged);
     widget.liveLocation?.problem.addListener(_onDataChanged);
     final location = widget.liveLocation;
@@ -126,6 +141,8 @@ class _HomeScreenState extends State<HomeScreen> {
   void dispose() {
     widget.vitals?.removeListener(_onDataChanged);
     widget.alerts?.removeListener(_onDataChanged);
+    widget.loginEnded?.removeListener(_onDataChanged);
+    widget.live?.recorded.removeListener(_onLiveRecording);
     widget.liveLocation?.fix.removeListener(_onDataChanged);
     widget.liveLocation?.problem.removeListener(_onDataChanged);
     widget.liveLocation?.stop();
@@ -134,6 +151,12 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   void _onDataChanged() => setState(() {});
+
+  /// Lists a recording of a live view with the other clips.
+  void _onLiveRecording() {
+    final clip = widget.live?.recorded.value;
+    if (clip != null) setState(() => _clips.insert(0, clip));
+  }
 
   int? get _capBattery => _vitals.batteryPct;
 
@@ -187,6 +210,8 @@ class _HomeScreenState extends State<HomeScreen> {
           location: _location,
           onSend: widget.onSosSent,
           alerts: widget.alerts,
+          loginEnded: widget.loginEnded,
+          onLogIn: widget.onLogIn,
         ),
       ),
     );
@@ -219,6 +244,7 @@ class _HomeScreenState extends State<HomeScreen> {
             Column(
               children: [
                 _buildHeader(),
+                if (widget.loginEnded?.value ?? false) _buildLoginEndedBanner(),
                 Expanded(
                   child: switch (_tab) {
                     HomeTab.dashboard => SingleChildScrollView(
@@ -252,6 +278,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         location: _location,
                         clips: _clips,
                         onClipRecorded: _addClip,
+                        live: widget.live,
                       ),
                     ),
                     HomeTab.alerts => AlertsTab(
@@ -343,6 +370,34 @@ class _HomeScreenState extends State<HomeScreen> {
               fit: BoxFit.cover,
               semanticLabel: 'CAPartner logo',
             ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Stays under the header while the login has ended.
+  Widget _buildLoginEndedBanner() {
+    return Container(
+      color: AppColors.red,
+      padding: const EdgeInsets.fromLTRB(18, 4, 8, 4),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              'Login ended. SOS and readings are not being sent.',
+              style: appTextStyle(
+                fontSize: 12,
+                lineHeight: 16,
+                weight: FontWeight.w700,
+                color: AppColors.white,
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: widget.onLogIn,
+            style: TextButton.styleFrom(foregroundColor: AppColors.white),
+            child: const Text('Log in'),
           ),
         ],
       ),

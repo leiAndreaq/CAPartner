@@ -75,5 +75,8 @@ class FakeCapRadio implements CapRadio {
   }
 
   @override
+  void keepConnected(PairingDevice device) => connected = device;
+
+  @override
   Future<void> disconnect() async => connected = null;
 }

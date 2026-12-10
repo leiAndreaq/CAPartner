@@ -47,6 +47,7 @@ dependencies:
   flutter_map: ^8.3.2
   latlong2: ^0.10.1
   flutter_blue_plus: ^2.3.14
+  flutter_webrtc: ^1.6.3
 
 dev_dependencies:
   flutter_test:

@@ -31,7 +31,6 @@ const SETTING_GROUPS = [
 const PREFERENCE_ROWS = [
   { key: 'audibleSiren', title: 'Audible SOS siren', note: 'Repeats until the SOS is acknowledged' },
   { key: 'desktopNotifications', title: 'Desktop notifications', note: 'A system notification for each new SOS' },
-  { key: 'loraFallbackAlerts', title: 'LoRa fallback alerts', note: 'When a cap loses internet' },
   { key: 'lowBatteryWarnings', title: 'Low battery warnings', note: 'Below the low battery limit' },
   { key: 'gpsSync', title: 'GPS sync', note: 'Show cap positions on the map' },
 ];

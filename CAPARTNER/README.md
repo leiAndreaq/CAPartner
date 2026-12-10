@@ -10,7 +10,8 @@ The page is kept in the address (example: `#/alerts`), so a refresh stays on the
 
 You need Node.js and the backend running first.
 
-1. Start the backend: open a terminal in `CAPartner\backend` and run `node index.js` (it listens on port 3000).
+1. Start the backend: open a terminal in the project's `backend` folder and run `node index.js` (it listens on
+   port 3000). First-time setup is in the [project README](../README.md).
 2. In this folder run `npm install` (only the first time).
 3. Run `npm run dev` and open the address it prints (usually http://localhost:5173).
 
@@ -34,4 +35,7 @@ All calls go to `/api/...`. Vite forwards them to the backend at http://localhos
 ## Good to know
 
 - The login pass is kept only while the browser tab is open (`sessionStorage`). Log out ends it for good.
-- For a real deployment, put this app and the backend behind one web server with HTTPS, and send `/api` to the backend.
+- For a real deployment, put this app and the backend behind one web server with HTTPS, and send `/api` to the
+  backend: see [docs/deployment.md](../docs/deployment.md).
+- The live camera view comes straight from the phone to this browser. When they cannot reach each other, the
+  backend needs a relay server (`LIVE_ICE_SERVERS` in its `.env`).

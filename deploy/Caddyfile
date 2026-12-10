@@ -1,0 +1,30 @@
+# CAPartner behind HTTPS with Caddy (https://caddyserver.com). See docs/deployment.md.
+# One address serves both: the web app, and the backend under /api.
+#
+#   CAPARTNER_SITE  the domain, e.g. capartner.example.com (Caddy gets its certificate by itself).
+#                   Default :8080, plain HTTP for use behind a tunnel that adds HTTPS.
+#   CAPARTNER_WEB   the folder made by "npm run build". Default: ../CAPARTNER/dist,
+#                   which works when Caddy is started from this folder.
+
+{
+	servers {
+		# A tunnel on this computer passes on the visitor's address.
+		trusted_proxies static 127.0.0.1/32 ::1/128
+	}
+}
+
+{$CAPARTNER_SITE::8080} {
+	encode gzip
+	header Strict-Transport-Security "max-age=31536000"
+
+	# /api/enforcer/login reaches the backend as /enforcer/login.
+	handle_path /api/* {
+		reverse_proxy 127.0.0.1:3000
+	}
+
+	handle {
+		root * {$CAPARTNER_WEB:../CAPARTNER/dist}
+		try_files {path} /index.html
+		file_server
+	}
+}

@@ -68,7 +68,7 @@ One UTF-8 JSON object per packet:
 | `latitude` | no | number | −90 to 90 |
 | `longitude` | no | number | −180 to 180 |
 | `batteryPct` | no | integer | 0–100 |
-| `connection` | no (default `"internet"`) | string | `"internet"`, `"lora"`, `"offline"` |
+| `connection` | no (default `"internet"`) | string | `"internet"`, `"lora"`, `"offline"` (`"lora"` is reserved: LoRa is future work, and the cap does not use it) |
 
 - Leave out (or send `null` for) any sensor that has no value yet.
 - **`recordedAt` identifies the reading.** Sending the same packet twice is
