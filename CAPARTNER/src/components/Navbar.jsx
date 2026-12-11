@@ -4,16 +4,16 @@ import { loadSession } from '../api';
 import { useAlerts } from '../alertsWatcher';
 import ConfirmDialog from './ConfirmDialog';
 import { ALERT_TYPE_LABELS, alertTone, formatDateTime } from '../format';
-import './Navbar.css';
+import { navbarStyles as s } from './Navbar.style';
 
 const capLogo = new URL('../assets/CAP LOGO.png', import.meta.url).href;
 
 const NAV_ITEMS = [
-  { name: 'Overview', icon: 'lucide:layout-dashboard' },
-  { name: 'Monitoring', icon: 'lucide:activity' },
-  { name: 'Alerts', icon: 'lucide:siren' },
+  { name: 'Overview', icon: 'lucide:layout-grid' },
+  { name: 'Monitoring', icon: 'lucide:monitor' },
   { name: 'Camera', icon: 'lucide:video' },
-  { name: 'Activity Log', icon: 'lucide:scroll-text', short: 'Activity' },
+  { name: 'Activity Log', icon: 'lucide:activity', short: 'Activity' },
+  { name: 'Alerts', icon: 'lucide:alert-triangle' },
   { name: 'Settings', icon: 'lucide:settings' },
 ];
 
@@ -35,19 +35,18 @@ const ALERT_ICONS = {
 
 const STATUS_WORDS = { new: 'Waiting', acknowledged: 'Acknowledged', resolved: 'Resolved' };
 
-// The logged-in admin's name and initials, from the login pass.
 function adminIdentity() {
-  const name = loadSession()?.admin?.fullName || 'Admin';
+  const name = loadSession()?.admin?.fullName || 'System Admin';
   const initials = name
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)
     .map((part) => part[0].toUpperCase())
     .join('');
-  return { name, firstName: name.split(/\s+/)[0], initials: initials || 'A' };
+  return { name, initials: initials || 'SA' };
 }
 
-export default function Navbar({ activeTab = 'Overview', onTabChange, userRole = 'Administrator', onLogout }) {
+export default function Navbar({ activeTab = 'Overview', onTabChange, userRole = 'System Administrator', onLogout }) {
   const identity = adminIdentity();
   const watcher = useAlerts();
   const [openMenu, setOpenMenu] = useState(null); // 'alerts' | 'profile' | null
@@ -55,7 +54,6 @@ export default function Navbar({ activeTab = 'Overview', onTabChange, userRole =
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const actionsRef = useRef(null);
 
-  // CLOSE MENUS ON A CLICK OUTSIDE OR THE ESCAPE KEY
   useEffect(() => {
     const onClick = (event) => {
       if (actionsRef.current && !actionsRef.current.contains(event.target)) setOpenMenu(null);
@@ -73,7 +71,7 @@ export default function Navbar({ activeTab = 'Overview', onTabChange, userRole =
 
   const go = (name) => {
     setOpenMenu(null);
-    if (onTabChange) onTabChange(name);
+    if (onTabChange && name !== activeTab) onTabChange(name);
   };
 
   const summary = watcher?.summary || { open: 0, unacknowledged: 0, unread: 0 };
@@ -85,112 +83,208 @@ export default function Navbar({ activeTab = 'Overview', onTabChange, userRole =
     (watcher?.alerts || []).filter((a) => !a.isRead).forEach((a) => watcher.markRead(a.id));
   };
 
-  const tabCount = (name) => (name === 'Alerts' && summary.unacknowledged > 0 ? summary.unacknowledged : 0);
-
-  // The top bar has no Alerts tab: the red ALERTS button opens the notifications panel instead.
-  const topTabs = NAV_ITEMS.filter((item) => item.name !== 'Alerts');
+  const tabCount = (name) => (name === 'Alerts' && summary.open > 0 ? summary.open : 0);
 
   return (
     <>
-      <header className="nb-header">
-        <div className="nb-inner">
-          {/* LOGO, NAME, ROLE AND DATE */}
-          <button type="button" className="nb-brand" onClick={() => go('Overview')} aria-label="CAPartner, go to Overview">
-            <img src={capLogo} alt="" className="nb-logo" />
-            <span className="nb-brand-text">
-              <span className="nb-brand-name">CAPartner</span>
-              <span className="nb-role">{userRole}</span>
+      {/* DESKTOP LEFT SIDEBAR */}
+      <aside className={s.sidebar} aria-label="Workspace Navigation">
+        <div className={s.sidebarTop}>
+          <button
+            type="button"
+            className={s.brandBtn}
+            onClick={() => go('Overview')}
+            aria-label="CAPartner, go to Overview"
+          >
+            <span className={s.logoWrap}>
+              <img src={capLogo} alt="CAPartner Logo" className={s.logo} />
             </span>
+            <div className={s.brandTextWrap}>
+              <div className={s.brandName}>CAPartner</div>
+              <div className={s.brandTagline}>
+                CAPARTNER SA KALUSUGAN
+                <br />
+                AT SA KALIGTASAN
+              </div>
+            </div>
           </button>
 
-          {/* TABS */}
-          <nav className="nb-nav" aria-label="Main">
-            {topTabs.map((item) => (
-              <button
-                key={item.name}
-                type="button"
-                className="nb-tab"
-                aria-current={activeTab === item.name ? 'page' : undefined}
-                title={item.name}
-                onClick={() => go(item.name)}
-              >
-                <Icon icon={item.icon} width="22" height="22" />
-                <span className="nb-tab-label">{item.name}</span>
-              </button>
-            ))}
-          </nav>
+          <div className={s.sectionLabel}>WORKSPACE</div>
 
-          {/* ALERTS BUTTON + PROFILE */}
-          <div className="nb-actions" ref={actionsRef}>
+          <nav className={s.navList} aria-label="Main">
+            {NAV_ITEMS.map((item) => {
+              const isActive = activeTab === item.name;
+              const count = tabCount(item.name);
+              return (
+                <button
+                  key={item.name}
+                  type="button"
+                  className={`${s.navItemBase} ${isActive ? s.navItemActive : s.navItemInactive}`}
+                  aria-current={isActive ? 'page' : undefined}
+                  onClick={() => go(item.name)}
+                >
+                  <span className={s.navItemLeft}>
+                    <span className={s.navIconSlot}>
+                      <Icon icon={item.icon} width="18" height="18" />
+                    </span>
+                    <span className="truncate">{item.name}</span>
+                  </span>
+                  {count > 0 && <span className={s.navBadge}>{count > 99 ? '99+' : count}</span>}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* BOTTOM STATUS (ABOVE LINE) & ADMIN INFO (BELOW LINE) */}
+        <div className={s.sidebarFooterWrap}>
+          <div className={s.statusSection}>
+            <div className={s.statusBox}>
+              <span className={s.statusIconWrap}>
+                <Icon icon="lucide:check-circle-2" width="16" height="16" />
+              </span>
+              <div className="min-w-0">
+                <div className={s.statusTitle}>All systems operational</div>
+                <div className={s.statusSub}>Last check: just now</div>
+              </div>
+            </div>
+          </div>
+
+          <div className={s.sidebarBottom}>
+            <div className={s.sidebarProfile}>
+              <span className={s.sidebarAvatar}>{identity.initials}</span>
+              <div className="min-w-0">
+                <div className={s.sidebarUserName}>{identity.name}</div>
+                <div className={s.sidebarUserRole}>{userRole}</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      {/* FIXED TOP BREADCRUMB & STATUS HEADER */}
+      <header className={s.topBar}>
+        <div className={s.topBarInner}>
+          {/* Desktop Breadcrumb */}
+          <div className="hidden lg:flex items-center gap-2">
+            <button type="button" className={s.breadcrumbRoot} onClick={() => go('Overview')}>
+              CAPartner
+            </button>
+            <span className={s.breadcrumbSep}>/</span>
+            <span className={s.breadcrumbCurrent}>{activeTab}</span>
+          </div>
+
+          {/* Mobile Brand */}
+          <button type="button" className={s.mobileBrand} onClick={() => go('Overview')}>
+            <img src={capLogo} alt="" className={s.mobileLogo} />
+            <span className={s.mobileTitle}>CAPartner</span>
+          </button>
+
+          {/* Right Status + Bell + Profile */}
+          <div className={s.topActions} ref={actionsRef}>
+            <span className={s.onlinePill}>
+              <span className={s.onlineDot} />
+              All services online
+            </span>
+
             <button
               type="button"
-              className={`nb-alerts-button${waitingSos ? ' nb-urgent' : ''}`}
+              className={`${s.bellBtnBase} ${waitingSos ? s.bellBtnUrgent : s.bellBtnNormal}`}
               aria-label={`Notifications, ${summary.open} open alerts`}
               aria-expanded={openMenu === 'alerts'}
               onClick={() => setOpenMenu(openMenu === 'alerts' ? null : 'alerts')}
             >
-              <Icon icon="lucide:siren" width="18" height="18" />
-              <span>ALERTS</span>
-              {summary.open > 0 && <span className="nb-badge">{summary.open > 99 ? '99+' : summary.open}</span>}
+              <span className="inline-flex h-[17px] w-[17px] items-center justify-center">
+                <Icon icon="lucide:bell" width="17" height="17" />
+              </span>
+              {summary.open > 0 && (
+                <span className={s.bellBadge}>{summary.open > 99 ? '99+' : summary.open}</span>
+              )}
             </button>
 
             <button
               type="button"
-              className="nb-avatar-button"
+              className={s.profileTrigger}
               aria-label={`Account: ${identity.name}`}
               aria-expanded={openMenu === 'profile'}
               onClick={() => setOpenMenu(openMenu === 'profile' ? null : 'profile')}
             >
-              {identity.initials}
+              <span className={s.topAvatar}>{identity.initials}</span>
+              <span className={s.topUserText}>
+                <span className={s.topUserName}>{identity.name}</span>
+                <span className={s.topUserRole}>{userRole}</span>
+              </span>
+              <span className="hidden md:inline-flex h-[14px] w-[14px] items-center justify-center text-slate-400">
+                <Icon icon="lucide:chevron-down" width="14" height="14" />
+              </span>
             </button>
 
-            {/* NOTIFICATIONS */}
+            {/* NOTIFICATIONS DROPDOWN */}
             {openMenu === 'alerts' && (
-              <div className="nb-panel nb-alerts-panel" role="dialog" aria-label="Notifications">
-                <div className="nb-panel-header">
-                  <span className="nb-panel-title">Notifications</span>
-                  <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
-                    {summary.unacknowledged > 0 ? `${summary.unacknowledged} waiting for acknowledgement` : 'All acknowledged'}
+              <div className={s.alertsPanel} role="dialog" aria-label="Notifications">
+                <div className={s.panelHeader}>
+                  <span className={s.panelTitle}>Notifications</span>
+                  <span className={s.panelSub}>
+                    {summary.unacknowledged > 0
+                      ? `${summary.unacknowledged} waiting`
+                      : 'All acknowledged'}
                   </span>
                 </div>
-                <div className="nb-chips">
-                  {ALERT_FILTERS.map((f) => (
-                    <button
-                      key={f.label}
-                      type="button"
-                      className="nb-chip"
-                      aria-pressed={alertFilter === f.type}
-                      onClick={() => setAlertFilter(f.type)}
-                    >
-                      {f.label}
-                    </button>
-                  ))}
+                <div className={s.chipsRow}>
+                  {ALERT_FILTERS.map((f) => {
+                    const isPressed = alertFilter === f.type;
+                    return (
+                      <button
+                        key={f.label}
+                        type="button"
+                        className={`${s.chipBase} ${isPressed ? s.chipActive : s.chipInactive}`}
+                        aria-pressed={isPressed}
+                        onClick={() => setAlertFilter(f.type)}
+                      >
+                        {f.label}
+                      </button>
+                    );
+                  })}
                 </div>
-                <div className="nb-alert-list">
-                  {alertItems.length === 0 && <div className="nb-panel-empty">No alerts here.</div>}
+                <div className={s.alertList}>
+                  {alertItems.length === 0 && <div className={s.panelEmpty}>No alerts here.</div>}
                   {alertItems.map((a) => {
                     const tone = alertTone(a.type);
+                    const pillTone =
+                      a.status === 'new'
+                        ? s.statusPillDanger
+                        : a.status === 'acknowledged'
+                        ? s.statusPillAttention
+                        : s.statusPillNormal;
+
                     return (
                       <button
                         key={a.id}
                         type="button"
-                        className={`nb-alert-item${a.isRead ? '' : ' nb-unread'}`}
+                        className={`${s.alertItemBase} ${a.isRead ? s.alertItemRead : s.alertItemUnread}`}
                         onClick={() => {
                           watcher?.markRead(a.id);
                           go('Alerts');
                         }}
                       >
-                        <span className="nb-alert-icon" style={{ background: tone.badgeBg, color: tone.badgeText }}>
+                        <span
+                          className={s.alertIcon}
+                          style={{ background: tone.badgeBg, color: tone.badgeText }}
+                        >
                           <Icon icon={ALERT_ICONS[a.type] || 'lucide:bell'} width="16" height="16" />
                         </span>
-                        <span style={{ flex: 1, minWidth: 0 }}>
-                          <span className="nb-alert-title" style={{ display: 'block' }}>
-                            {a.type === 'sos' ? 'SOS' : ALERT_TYPE_LABELS[a.type]} · {a.enforcer?.fullName || 'Unknown'}
+                        <span className={s.alertBody}>
+                          <span className={s.alertTitle}>
+                            {a.type === 'sos' ? 'SOS' : ALERT_TYPE_LABELS[a.type]} ·{' '}
+                            {a.enforcer?.fullName || 'Unknown'}
                           </span>
-                          <span className="nb-alert-detail">{a.title}{a.detail ? ` — ${a.detail}` : ''}</span>
-                          <span className="nb-alert-meta">
+                          <span className={s.alertDetail}>
+                            {a.title}
+                            {a.detail ? ` — ${a.detail}` : ''}
+                          </span>
+                          <span className={s.alertMeta}>
                             <span>{formatDateTime(a.occurredAt)}</span>
-                            <span className={`ui-pill ${a.status === 'new' ? 'ui-pill-danger' : a.status === 'acknowledged' ? 'ui-pill-attention' : 'ui-pill-normal'}`}>
+                            <span className={`${s.statusPillBase} ${pillTone}`}>
                               {STATUS_WORDS[a.status] || a.status}
                             </span>
                           </span>
@@ -199,64 +293,72 @@ export default function Navbar({ activeTab = 'Overview', onTabChange, userRole =
                     );
                   })}
                 </div>
-                <div className="nb-panel-footer">
-                  <button type="button" className="ui-link" onClick={markAllRead} disabled={!hasUnread} style={{ opacity: hasUnread ? 1 : 0.4 }}>
+                <div className={s.panelFooter}>
+                  <button
+                    type="button"
+                    className={s.markReadBtn}
+                    onClick={markAllRead}
+                    disabled={!hasUnread}
+                  >
                     Mark all as read
                   </button>
-                  <button type="button" className="ui-button ui-button-primary" onClick={() => go('Alerts')}>
+                  <button type="button" className={s.openAlertsBtn} onClick={() => go('Alerts')}>
                     Open Alerts page
                   </button>
                 </div>
               </div>
             )}
 
-            {/* PROFILE MENU */}
+            {/* PROFILE DROPDOWN */}
             {openMenu === 'profile' && (
-              <div className="nb-panel nb-profile-panel" role="dialog" aria-label="Account">
-                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                  <span className="nb-avatar" style={{ width: '42px', height: '42px', background: 'var(--green-800)', color: '#ffffff' }}>
-                    {identity.initials}
-                  </span>
-                  <span>
-                    <span style={{ display: 'block', fontWeight: 800, fontSize: '0.92rem' }}>{identity.name}</span>
-                    <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>{userRole}</span>
+              <div className={s.profilePanel} role="dialog" aria-label="Account">
+                <div className={s.profileHeader}>
+                  <span className={s.profileAvatar}>{identity.initials}</span>
+                  <span className="min-w-0">
+                    <span className={s.profileName}>{identity.name}</span>
+                    <span className={s.profileRole}>{userRole}</span>
                   </span>
                 </div>
-                <button type="button" className="ui-button" style={{ width: '100%', justifyContent: 'center', marginTop: '14px' }} onClick={() => go('Settings')}>
-                  <Icon icon="lucide:settings" width="16" /> Settings
+                <button type="button" className={s.settingsBtn} onClick={() => go('Settings')}>
+                  <Icon icon="lucide:settings" width="15" /> Settings
                 </button>
                 <button
                   type="button"
-                  className="nb-logout"
+                  className={s.logoutBtn}
                   onClick={() => {
                     setOpenMenu(null);
                     setShowLogoutModal(true);
                   }}
                 >
-                  <Icon icon="lucide:log-out" width="16" /> Log out
+                  <Icon icon="lucide:log-out" width="15" /> Log out
                 </button>
               </div>
             )}
           </div>
-
         </div>
       </header>
 
-      {/* PHONE BOTTOM MENU */}
-      <nav className="nb-bottom-nav" aria-label="Main">
+      {/* SPACER FOR FIXED TOP HEADER */}
+      <div className={s.topBarSpacer} aria-hidden="true" />
+
+      {/* MOBILE BOTTOM MENU */}
+      <nav className={s.bottomNav} aria-label="Main">
         {NAV_ITEMS.map((item) => {
           const count = tabCount(item.name);
+          const isActive = activeTab === item.name;
           return (
             <button
               key={item.name}
               type="button"
-              className="nb-bottom-tab"
-              aria-current={activeTab === item.name ? 'page' : undefined}
+              className={`${s.bottomTabBase} ${isActive ? s.bottomTabActive : s.bottomTabInactive}`}
+              aria-current={isActive ? 'page' : undefined}
               onClick={() => go(item.name)}
             >
-              <Icon icon={item.icon} width="20" height="20" />
+              <span className="inline-flex h-[19px] w-[19px] items-center justify-center">
+                <Icon icon={item.icon} width="19" height="19" />
+              </span>
               <span>{item.short || item.name}</span>
-              {count > 0 && <span className="nb-tab-count">{count > 99 ? '99+' : count}</span>}
+              {count > 0 && <span className={s.bottomTabCount}>{count > 99 ? '99+' : count}</span>}
             </button>
           );
         })}
